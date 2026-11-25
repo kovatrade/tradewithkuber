@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "The K",
-    "slug": "tradedesk",
+    "slug": "kovatrade",
     "scheme": "tradedesk",
     "version": "0.2.0",
     "orientation": "portrait",
@@ -73,6 +73,12 @@
       "bundler": "metro",
       "favicon": "./assets/images/favicon.png"
     },
-    "icon": "./assets/images/icon.png"
+    "icon": "./assets/images/icon.png",
+    "extra": {
+      "eas": {
+        "projectId": "c2983f1d-a180-49f3-b530-fde95d4c6887"
+      }
+    },
+    "owner": "kovatrades-1234567890"
   }
 }
