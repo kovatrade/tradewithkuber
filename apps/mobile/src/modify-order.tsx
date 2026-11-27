@@ -9,10 +9,11 @@ import { Button, Field, LotStepper, Notice, Row, Sheet, Spread, T, toast } from 
 
 export interface PendingOrder {
   id: string; type: string; side: string; quantity: number; limitPrice?: string | null; triggerPrice?: string | null;
+  triggeredAt?: string | null;
   instrumentId?: string; instrument?: { symbol: string; name?: string; expiry?: string | null; exchange?: string } | null;
 }
 
-const KIND: Record<string, string> = { LIMIT: 'Limit', STOP_LOSS: 'Stop-loss', TAKE_PROFIT: 'Take-profit' };
+const KIND: Record<string, string> = { LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
 
 /**
  * Change a pending limit / stop-loss / take-profit order before it fills: move its price (and lots) to suit the
@@ -44,15 +45,16 @@ export function ModifyOrderSheet({ o, onClose, onDone }: { o: PendingOrder; onCl
     <Sheet visible title={`Modify ${scriptTitle(o.instrument)}`} titleNode={<View style={{ gap: 4 }}><T v="h2" w="800">Modify order</T><ScriptName i={o.instrument} /></View>}
       sub={`${o.side === 'BUY' ? 'Buy' : 'Sell'} · ${KIND[o.type] ?? o.type} · waiting`} onClose={onClose}>
       {q && <Spread><T v="sm" c="text2">Now</T><T v="num">LTP ₹{inr(q.ltp)} · Bid ₹{inr(q.bid)} · Ask ₹{inr(q.ask)}</T></Spread>}
-      <Field label={label} prefix="₹" keyboardType="decimal-pad" value={price} onChangeText={(v) => setPrice(v.replace(/[^\d.]/g, ''))} />
+      {!o.triggeredAt && <><Field label={label} prefix="₹" keyboardType="decimal-pad" value={price} onChangeText={(v) => setPrice(v.replace(/[^\d.]/g, ''))} />
       <LotStepper value={qty} onChange={setQty} />
-      <T v="xs" c="text2">{trig
-        ? `The order fires when the LTP ${o.side === 'SELL' ? (o.type === 'STOP_LOSS' ? 'falls to' : 'rises to') : (o.type === 'STOP_LOSS' ? 'rises to' : 'falls to')} this price.`
-        : `The order fills when the price ${o.side === 'BUY' ? 'is at or below' : 'is at or above'} this price.`}</T>
+      </>}
+      <T v="xs" c="text2">{o.triggeredAt ? 'Triggered; waiting for an executable market price. You can cancel this waiting order.' : trig
+        ? `LTP ${o.side === 'SELL' ? (o.type === 'STOP_LOSS' ? 'at or below' : 'at or above') : (o.type === 'STOP_LOSS' ? 'at or above' : 'at or below')} this price activates a market order. Its fill price may differ.`
+        : `The order fills when the ${o.side === 'BUY' ? 'ask is at or below' : 'bid is at or above'} this price.`}</T>
       {err && <Notice tone="err">{err}</Notice>}
       <Row>
         <Button block kind="sell" title="Cancel order" busy={busy === 'cancel'} disabled={!!busy} onPress={() => void cancel()} />
-        <Button block kind="primary" title="Save changes" busy={busy === 'save'} disabled={!valid || !!busy} onPress={() => void save()} />
+        {!o.triggeredAt && <Button block kind="primary" title="Save changes" busy={busy === 'save'} disabled={!valid || !!busy} onPress={() => void save()} />}
       </Row>
     </Sheet>
   );

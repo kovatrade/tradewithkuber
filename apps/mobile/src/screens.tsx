@@ -19,7 +19,7 @@ import { newPaymentDraft, paymentError, paymentInput, PaymentReferenceFields, Re
 import { QuickTradeSheet } from './quick-trade';
 import { expiryLabel, fullName, scriptTitle } from './names';
 import { ScriptName } from './script-name';
-import { ModifyOrderSheet } from './modify-order';
+import { ModifyOrderSheet, type PendingOrder } from './modify-order';
 import { Icon } from './icons';
 import { CTL, inr, initials, R, S, shortSymbol, toneOfValue, useTheme, when } from './theme';
 import {
@@ -325,7 +325,12 @@ export function ThemeButton() {
 /* ====================================================================== summary */
 interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; unrealizedPnl: string; openPositions: number; openOrders: number; deposits: string; withdrawals: string; fees: string }
 export const SUMMARY = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl unrealizedPnl openPositions openOrders deposits withdrawals fees } }`;
-export const useSummary = (userId?: string) => useQuery<{ accountSummary: Summary }>(SUMMARY, { u: userId }, 5000);
+export function useSummary(userId?: string) {
+  const query = useQuery<{ accountSummary: Summary }>(SUMMARY, { u: userId }, 5000);
+  const active = useActive();
+  useEffect(() => userId || !active ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { void query.refetch(); }), [userId, active, query.refetch]);
+  return query;
+}
 
 /** tiles: the watchlist card (small 'Credit balance' label, bold amount, then Positions / Orders tiles). */
 export function SummaryBlock({ userId, actions, title = 'Available to trade', compact, detail, addScript, tiles }: { userId?: string; actions?: boolean; title?: string; compact?: boolean; detail?: boolean; addScript?: boolean; tiles?: boolean }) {
@@ -716,7 +721,7 @@ export function WatchlistBlock({ limit, header }: { limit?: number; header?: Rea
 
 
 /* ====================================================================== orders / positions / ledger */
-const OTYPE: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss', TAKE_PROFIT: 'Take-profit' };
+const OTYPE: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
 interface Order { id: string; instrumentId?: string; side: string; type: string; quantity: number; limitPrice?: string; triggerPrice?: string; triggeredAt?: string; fillPrice?: string; status: string; venue: string; rejectReason?: string; createdAt: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string } }
 
 const OrderRow = memo(function OrderRow({ o, onCancel }: { o: Order; onCancel?: (o: Order) => void }) {
@@ -780,10 +785,12 @@ export function PositionsSummary() {
 }
 
 export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?: boolean }) {
+  const active = useActive();
+  const [pendingEdit, setPendingEdit] = useState<PendingOrder | null>(null);
   const [exitBusy, setExitBusy] = useState<string | null>(null);
   const exitPending = useRef(false);
   const exitKeys = useRef(new Map<string, string>());
-  const { data, error, loading, refetch } = useQuery<{ positions: Pos[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier } } }`, { u: userId }, 3000);
+  const { data, error, loading, refetch } = useQuery<{ positions: Pos[]; orders: PendingOrder[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier } } orders(userId:$u,status:[OPEN],limit:300){ id instrumentId side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange } } }`, { u: userId }, 3000);
   const t = useTheme();
   const [cf, setCf] = useState<Pos | null>(null);
   const [cfBusy, setCfBusy] = useState<string | null>(null);
@@ -791,10 +798,11 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
   const [sqBusy, setSqBusy] = useState(false);
   const [trade, setTrade] = useState<Pos | null>(null);
   const rules = useQuery<{ tradingRules: { sessions: { exchange: string; isOpen: boolean; message?: string | null }[] } }>(`{ tradingRules { sessions { exchange isOpen message } } }`, undefined, 30_000, !canTrade);
+  useEffect(() => userId || !active ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { void refetch(); }), [userId, active, refetch]);
   if (loading && !data) return <Skeleton />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   // Only open positions: once exited, a position leaves this list (its trades stay in Orders).
-  if (!data!.positions.some((p) => p.netQty !== 0)) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Button size="sm" kind="primary" title="Find instruments" onPress={() => router.push('/search')} /> : undefined}>A position opens when a buy or sell order executes. Exited trades are in Orders.</Empty>;
+  if (!data!.positions.some((p) => p.netQty !== 0) && !data!.orders.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Button size="sm" kind="primary" title="Find instruments" onPress={() => router.push('/search')} /> : undefined}>A position opens when a buy or sell order executes. Exited trades are in Orders.</Empty>;
   const exit = async (p: Pos) => {
     if (exitPending.current) return;
     exitPending.current = true; setExitBusy(p.id);
@@ -834,6 +842,23 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
   const label = { fontSize: 9, letterSpacing: 0.5, textTransform: 'uppercase' as const };
   return (
     <View style={{ gap: S[2] }}>
+      {data!.orders.length > 0 && (
+        <View style={{ gap: S[2] }}>
+          <T w="700">Pending orders ({data!.orders.length})</T>
+          <T v="xs" c="text2">Waiting orders are not open positions. Quantity, P&amp;L and brokerage change only after execution.</T>
+          {data!.orders.map(o => (
+            <View key={o.id} style={{ borderWidth: 1, borderColor: t.line2, borderRadius: R.lg, padding: S[3], gap: 6 }}>
+              <ScriptName i={o.instrument} />
+              <T v="sm" c={o.side === 'BUY' ? 'pos' : 'neg'} w="700">{o.side} {o.quantity} lot{o.quantity === 1 ? '' : 's'} · {o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'}</T>
+              <Spread>
+                <T v="sm">{o.type === 'LIMIT' ? 'Limit' : 'Trigger'} ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</T>
+                {canTrade && <Button size="sm" title={o.triggeredAt ? 'Manage' : 'Modify / Cancel'} onPress={() => setPendingEdit(o)} />}
+              </Spread>
+              <T v="xs" c="text2">{o.triggeredAt ? 'Triggered; waiting for an executable market price' : 'Pending execution'}</T>
+            </View>
+          ))}
+        </View>
+      )}
       {canTrade && openPos.length > 0 && (
         <Spread style={{ alignItems: 'center' }}>
           <T c={closedMsg ? 'neg' : 'text2'} w="600">{closedMsg ? 'Market closed' : `${openPos.length} open position${openPos.length > 1 ? 's' : ''}`}</T>
@@ -894,6 +919,7 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
           </View>
         );
       })}
+      {pendingEdit && <ModifyOrderSheet o={pendingEdit} onClose={() => setPendingEdit(null)} onDone={() => { setPendingEdit(null); void refetch(); }} />}
       <Sheet visible={sqOff} title="Square off all positions?" sub={`${openPos.length} open position${openPos.length > 1 ? 's' : ''} will be exited at market price.`} onClose={() => !sqBusy && setSqOff(false)}>
         <View style={{ gap: 6 }}>
           {openPos.map((p) => (

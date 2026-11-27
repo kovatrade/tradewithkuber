@@ -31,7 +31,7 @@ suite('isolated funding, exit, margin and shared-device regression checks', () =
     db = new DbService(); ledger = new LedgerService(db);
     const audit = new AuditService(db), alerts = new NotificationsService(db), passwords = new PasswordService();
     const config: any = { get: async (key: keyof typeof CONFIG_REGISTRY) => key in overrides ? overrides[key] : CONFIG_REGISTRY[key].default };
-    const market: any = { quote: () => quote, instrument: (id: string) => id === mini?.id ? mini : id === mega?.id ? mega : undefined };
+    const market: any = { quote: (id: string) => ({ ...quote, instrumentId: id }), instrument: (id: string) => id === mini?.id ? mini : id === mega?.id ? mega : undefined };
     const policy: any = { assertCanAccessUser: async () => {} };
     orderSvc = new OrdersService(db, ledger, config, market, new SimulatedVenue(), audit, alerts, policy, { assertConsented: async () => {} } as any);
     payments = new PaymentsService(db, ledger, config, audit, policy, alerts, orderSvc, { assertReplay: async () => {} } as any);
@@ -43,7 +43,8 @@ suite('isolated funding, exit, margin and shared-device regression checks', () =
     const u = await add('trader.regression', 'TRADER');
     trader = { userId: u.id, role: 'TRADER', sessionId: randomUUID(), mfaVerified: false };
     for (const cls of ['MINI', 'MEGA'] as const) {
-      const i = (await db.db.insert(instruments).values({ symbol: `GOLD-${cls}`, name: `Gold ${cls}`, exchange: 'MCX', segment: 'COMM', lotSize: 1, lotClass: cls, tickMinor: 1, refPriceMinor: 100000n }).returning())[0];
+      // Unit-price fixtures; real MCX contract multipliers are covered separately below.
+      const i = (await db.db.insert(instruments).values({ symbol: `TEST-${cls}`, name: `Test ${cls}`, exchange: 'MCX', segment: 'COMM', lotSize: 1, lotClass: cls, tickMinor: 1, refPriceMinor: 100000n }).returning())[0];
       if (cls === 'MINI') mini = i; else mega = i;
     }
     await db.db.transaction(async tx => {
@@ -295,5 +296,85 @@ suite('isolated funding, exit, margin and shared-device regression checks', () =
     await f.place('BUY', 1); await f.place('SELL', 1);
     expect((await f.place('SELL', 1, { reduceOnly: true })).status).toBe('REJECTED');
     expect((await f.position()).netQty).toBe(0);
+  });
+
+  it('executes a crossing limit modification without waiting for another provider tick', async () => {
+    const f = await shortScenario();
+    const pending = await f.place('BUY', 1, { type: 'LIMIT', limitPriceMinor: 90000n });
+    await orderSvc.modify(f.actor, pending.id, { limitPriceMinor: 105000n, quantity: 2 }, '127.0.0.1');
+    let status: string | undefined;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      status = (await db.db.select().from(orders).where(eq(orders.id, pending.id)))[0].status;
+      if (status === 'FILLED') break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    expect(status).toBe('FILLED');
+    expect(await f.position()).toMatchObject({ netQty: 2, avgPriceMinor: 100000n });
+    expect(await f.summary()).toMatchObject({ feesMinor: 50000n, marginUsedMinor: 1500000n });
+  });
+
+  it('books a limit entry at a better ask and its stop exit at bid, with exact ledger totals', async () => {
+    const f = await shortScenario();
+    const limit = await f.place('BUY', 1, { type: 'LIMIT', limitPriceMinor: 90000n });
+    expect(limit.status).toBe('OPEN');
+    expect(await f.position()).toBeUndefined();
+    expect(await f.summary()).toMatchObject({ balanceMinor: 10000000n, feesMinor: 0n, marginUsedMinor: 750000n });
+    quote.ltpMinor = 91000n; quote.bidMinor = 89000n; quote.askMinor = 89500n;
+    await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+    expect(await f.position()).toMatchObject({ netQty: 1, avgPriceMinor: 89500n });
+    const stop = await f.place('SELL', 1, { type: 'STOP_LOSS', triggerPriceMinor: 88000n });
+    expect(stop.status).toBe('OPEN');
+    quote.ltpMinor = 87000n; quote.bidMinor = 86000n; quote.askMinor = 87500n;
+    await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+    const [filled] = await db.db.select().from(orders).where(eq(orders.id, stop.id));
+    expect(filled).toMatchObject({ status: 'FILLED', fillPriceMinor: 86000n });
+    expect(await f.summary()).toMatchObject({ balanceMinor: 9946500n, feesMinor: 50000n, realizedPnlMinor: -3500n, marginUsedMinor: 0n });
+    expect((await f.position()).netQty).toBe(0);
+  });
+
+  it('buys to close a short at ask after a gap through the stop, never at LTP or the trigger', async () => {
+    const f = await shortScenario();
+    await f.place('SELL', 2);
+    const stop = await f.place('BUY', 2, { type: 'STOP_LOSS', triggerPriceMinor: 110000n });
+    quote.ltpMinor = 120000n; quote.bidMinor = 119000n; quote.askMinor = 125000n;
+    await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+    const [filled] = await db.db.select().from(orders).where(eq(orders.id, stop.id));
+    expect(filled).toMatchObject({ status: 'FILLED', fillPriceMinor: 125000n });
+    expect(await f.position()).toMatchObject({ netQty: 0, realizedPnlMinor: -50000n });
+    expect(await f.summary()).toMatchObject({ balanceMinor: 9850000n, feesMinor: 100000n, marginUsedMinor: 0n });
+  });
+
+  it('persists a triggered stop with no executable ask and executes it once even after a rebound', async () => {
+    const f = await shortScenario();
+    await f.place('SELL', 1);
+    const stop = await f.place('BUY', 1, { type: 'STOP_LOSS', triggerPriceMinor: 120000n });
+    quote.ltpMinor = 125000n; quote.askMinor = 0n;
+    await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+    const [triggered] = await db.db.select().from(orders).where(eq(orders.id, stop.id));
+    expect(triggered.status).toBe('OPEN'); expect(triggered.triggeredAt).toBeInstanceOf(Date);
+    expect((await f.summary()).feesMinor).toBe(25000n);
+    await expect(orderSvc.modify(f.actor, stop.id, { triggerPriceMinor: 130000n }, '127.0.0.1')).rejects.toThrow(/already triggered/);
+    quote.ltpMinor = 110000n; quote.askMinor = 112000n;
+    await Promise.all([(orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]), (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }])]);
+    expect((await f.position()).netQty).toBe(0);
+    expect(await f.summary()).toMatchObject({ feesMinor: 50000n, realizedPnlMinor: -12000n, balanceMinor: 9938000n });
+  });
+
+  it('applies GOLDM price units to a limit entry and stop-market exit while charging brokerage per lot', async () => {
+    const unit = mini;
+    [mini] = await db.db.insert(instruments).values({ symbol: 'GOLDM-04Dec2026-FUT', name: 'Gold Mini', exchange: 'MCX', segment: 'COMM', lotSize: 100, lotClass: 'MINI', tickMinor: 100, refPriceMinor: 100000n }).returning();
+    try {
+      const f = await shortScenario();
+      const entry = await f.place('BUY', 1, { type: 'LIMIT', limitPriceMinor: 90000n });
+      quote.ltpMinor = 91000n; quote.bidMinor = 89000n; quote.askMinor = 89500n;
+      await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+      expect((await db.db.select().from(orders).where(eq(orders.id, entry.id)))[0].fillPriceMinor).toBe(89500n);
+      expect((await orderSvc.preview(mini.id, 'BUY', 1)).valueMinor).toBe(895000n);
+      const stop = await f.place('SELL', 1, { type: 'STOP_LOSS', triggerPriceMinor: 88000n });
+      quote.ltpMinor = 87000n; quote.bidMinor = 86000n; quote.askMinor = 87500n;
+      await (orderSvc as any).matchOpenLimits([{ ...quote, instrumentId: mini.id }]);
+      expect((await db.db.select().from(orders).where(eq(orders.id, stop.id)))[0].status).toBe('FILLED');
+      expect(await f.summary()).toMatchObject({ balanceMinor: 9915000n, feesMinor: 50000n, realizedPnlMinor: -35000n, marginUsedMinor: 0n });
+    } finally { mini = unit; }
   });
 });

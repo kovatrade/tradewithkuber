@@ -40,7 +40,7 @@ class PlaceOrderInput {
   @Field(() => OrderTypeGql) @IsEnum(OrderTypeGql) type: OrderTypeGql;
   @Field(() => Int) @IsInt() @Min(1, { message: 'Quantity must be at least 1.' }) @Max(1_000_000, { message: 'Quantity is too large.' }) quantity: number;
   @Field({ nullable: true, description: 'Required for LIMIT. Decimal rupees, e.g. "6350.05".' }) @IsOptional() @Matches(RX.money, { message: 'Enter a price with up to 2 decimals.' }) limitPrice?: string;
-  @Field({ nullable: true, description: 'Required for STOP_LOSS / TAKE_PROFIT: the LTP that triggers the order (filled at LTP).' }) @IsOptional() @Matches(RX.money, { message: 'Enter a trigger price with up to 2 decimals.' }) triggerPrice?: string;
+  @Field({ nullable: true, description: 'Required for STOP_LOSS / TAKE_PROFIT: LTP trigger; execution uses the available bid (SELL) or ask (BUY) after activation.' }) @IsOptional() @Matches(RX.money, { message: 'Enter a trigger price with up to 2 decimals.' }) triggerPrice?: string;
   @Field({ description: 'Client-generated unique key (UUID). Retries with the same key never create a second order.' }) @Matches(RX.idempotencyKey, { message: 'Invalid idempotency key.' }) idempotencyKey: string;
 }
 

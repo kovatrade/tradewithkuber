@@ -14,7 +14,7 @@ export enum OrderSideGql {
 export enum OrderTypeGql {
   MARKET = 'MARKET',
   LIMIT = 'LIMIT',
-  /** Triggers when LTP reaches the trigger price, then fills at LTP. */
+  /** Triggers when LTP reaches the trigger price, then executes at the available bid or ask. */
   STOP_LOSS = 'STOP_LOSS',
   TAKE_PROFIT = 'TAKE_PROFIT',
 }

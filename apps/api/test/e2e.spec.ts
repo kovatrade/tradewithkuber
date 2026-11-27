@@ -38,6 +38,8 @@ let app: INestApplication;
 let url: string;
 let pg: Pool;
 const PW = process.env.SEED_PASSWORD!;
+const CONTRACT_EXPIRY = new Date(Date.now() + 30 * 24 * 3600_000);
+const CONTRACT_LABEL = `${String(CONTRACT_EXPIRY.getUTCDate()).padStart(2, '0')}${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][CONTRACT_EXPIRY.getUTCMonth()]}${CONTRACT_EXPIRY.getUTCFullYear()}`;
 let fundPayeeId: string;
 const fundProof = `data:image/png;base64,${Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(120)]).toString('base64')}`;
 const fundEvidence = (utr = 'TEST1' + randomUUID().replace(/-/g, '').slice(0, 11)) => ({ payeeAccountId: fundPayeeId, utr: utr.toUpperCase(), payerName: 'Test Payer', paidAt: new Date(Date.now() - 60_000).toISOString(), proof: fundProof });
@@ -133,6 +135,9 @@ beforeAll(async () => {
   execSync('npx ts-node --transpile-only scripts/migrate.ts', { stdio: 'inherit', env: process.env });
   execSync('npx ts-node --transpile-only scripts/seed.ts', { stdio: 'inherit', env: process.env });
   pg = new Pool({ connectionString: base });
+  // Seed symbols have a fixed historical expiry. Keep ordinary test contracts tradable
+  // as calendar time advances; individual expiry tests create their own expired contracts.
+  await pg.query(`UPDATE instruments SET expiry = $1 WHERE expiry IS NOT NULL`, [CONTRACT_EXPIRY]);
   fundPayeeId = (await pg.query(`INSERT INTO payee_accounts(kind,label,account_name,bank_name,account_number,ifsc,branch,upi_id,status,created_by_id,approved_at) SELECT 'BANK','Test receiving account','K Training','HDFC Bank',$1,'HDFC0001234','Main Branch',$2,'ACTIVE',id,now() FROM users WHERE username='admin' RETURNING id`, [encryptField('50100123456789', 'payee_accounts.account_number'), encryptField('thek@hdfc', 'payee_accounts.upi_id')])).rows[0].id;
 
   // Most suites sign the same users in many times: start with no concurrent-session limit.
@@ -375,7 +380,7 @@ describe('paper trading', () => {
     const t = await login('trader.one');
     const row = async (sym: string) => (await pg.query(`SELECT id, expiry, lot_class, price_source_id FROM instruments WHERE symbol = $1`, [sym])).rows[0];
     const silver = await row('SILVER26NOVFUT');
-    const mini = await row('SILVERM-24Nov2026-LNK');
+    const mini = await row(`SILVERM-${CONTRACT_LABEL}-LNK`);
     expect(mini).toMatchObject({ lot_class: 'MINI', price_source_id: silver.id });
     expect(new Date(mini.expiry).getTime()).toBe(new Date(silver.expiry).getTime());
     const QQ = `query($i:[ID!]!){ quotes(instrumentIds:$i){ instrumentId ltp bid ask } }`;
@@ -398,7 +403,7 @@ describe('paper trading', () => {
     await app.get(MarketDataService).reload();
     const W = `query{ watchlist(listIndex:1){ instrument{ symbol } } }`;
     const syms = (await gql(W, {}, { token: t.accessToken })).data.watchlist.map((w: { instrument: { symbol: string } }) => w.instrument.symbol);
-    expect(syms).toContain('SILVERM-24Nov2026-LNK');
+    expect(syms).toContain(`SILVERM-${CONTRACT_LABEL}-LNK`);
     expect(syms).not.toContain('SILVERM26NOVFUT');
   });
 
@@ -422,18 +427,18 @@ describe('paper trading', () => {
   it('lists a Copper Mini (250 kg, Mega rate) next to Copper', async () => {
     const t = await login('trader.three');
     await pg.query(`INSERT INTO instruments (symbol, name, exchange, segment, expiry, lot_size, lot_class, ref_price_minor, tick_minor)
-      VALUES ('COPPER-24Nov2026-FUT', 'COPPER NOV FUT', 'MCX', 'COMM', '2026-11-24T10:00:00Z', 1, 'MINI', 120000, 5)`);
+      VALUES ('COPPER-24Nov2026-FUT', 'COPPER NOV FUT', 'MCX', 'COMM', $1, 1, 'MINI', 120000, 5)`, [CONTRACT_EXPIRY]);
     await pg.query(`UPDATE instruments SET lot_label = '250 kg' WHERE symbol = 'COPPER-24Nov2026-FUT'`); // saved wrongly, as in production
     try {
       await app.get(MarketDataService).reload();
       const Q = `query($l:String){ searchInstruments(query:"", category:"MCX", lotClass:$l){ symbol lotLabel lotClass multiplier } }`;
       const mini = (await gql(Q, { l: 'MINI' }, { token: t.accessToken })).data.searchInstruments;
-      expect(mini.find((i: { symbol: string }) => i.symbol === 'COPPERM-24Nov2026-LNK')).toMatchObject({ lotLabel: '250 kg', multiplier: 250 });
+      expect(mini.find((i: { symbol: string }) => i.symbol === `COPPERM-${CONTRACT_LABEL}-LNK`)).toMatchObject({ lotLabel: '250 kg', multiplier: 250 });
       const mega = (await gql(Q, { l: 'MEGA' }, { token: t.accessToken })).data.searchInstruments;
       // Copper is Mega, 2,500 kg: the wrongly saved "Mini · 250 kg" is corrected on reload.
       expect(mega.find((i: { symbol: string }) => i.symbol === 'COPPER-24Nov2026-FUT')).toMatchObject({ multiplier: 2500, lotClass: 'MEGA', lotLabel: '2,500 kg' });
     } finally {
-      await pg.query(`DELETE FROM instruments WHERE symbol = 'COPPERM-24Nov2026-LNK'`);
+      await pg.query(`DELETE FROM instruments WHERE symbol = $1`, [`COPPERM-${CONTRACT_LABEL}-LNK`]);
       await pg.query(`DELETE FROM instruments WHERE symbol = 'COPPER-24Nov2026-FUT'`);
       await app.get(MarketDataService).reload();
     }
@@ -457,7 +462,7 @@ describe('paper trading', () => {
       expect(mega).toContain('SILVER26NOVFUT');
       expect(mega).not.toContain('SILVER100-20Nov2026-FUT');
       const mini = (await gql(Q, { l: 'MINI' }, { token: t.accessToken })).data.searchInstruments.map((i: { symbol: string }) => i.symbol);
-      expect(mini).toContain('GOLDM-24Nov2026-LNK');
+      expect(mini).toContain(`GOLDM-${CONTRACT_LABEL}-LNK`);
       expect(mini).not.toContain('GOLD26NOVFUT');
     } finally {
       await pg.query(`UPDATE instruments SET lot_class = 'MEGA' WHERE symbol = 'GOLD26NOVFUT'`);
@@ -798,7 +803,7 @@ describe('stop-loss / take-profit orders', () => {
     expect(hit.data.placeOrder.rejectReason).toMatch(/already reached/);
   });
 
-  it('fires a stop-loss at the LTP when the price falls to the trigger, cancelling the leftover take-profit', async () => {
+  it('fires a stop-market at the executable bid when LTP crosses the trigger, cancelling the leftover take-profit', async () => {
     const t = await login('trader.one');
     const buy = await gql(PLACE, { i: { instrumentId, side: 'BUY', type: 'MARKET', quantity: 4, idempotencyKey: randomUUID() } }, { token: t.accessToken });
     expect(buy.data.placeOrder.status).toBe('FILLED');
@@ -807,12 +812,13 @@ describe('stop-loss / take-profit orders', () => {
     expect(sl.data.placeOrder).toMatchObject({ status: 'OPEN', type: 'STOP_LOSS', triggerPrice: '2450.00' });
     expect(tp.data.placeOrder.status).toBe('OPEN');
     market.setPrice(instrumentId, 244000n); // ₹2440: below the stop
+    const expectedBid = market.quote(instrumentId)!.bidMinor;
     await new Promise((res) => setTimeout(res, 1500));
     const o = await gql(`{ orders(status:[FILLED, OPEN, CANCELLED]){ id status fillPrice triggeredAt } }`, {}, { token: t.accessToken });
     const slNow = o.data.orders.find((x: any) => x.id === sl.data.placeOrder.id);
     expect(slNow.status).toBe('FILLED');
     expect(slNow.triggeredAt).toBeTruthy();
-    expect(Number(slNow.fillPrice)).toBeLessThanOrEqual(2450); // passed at LTP, not at the trigger
+    expect(BigInt(Math.round(Number(slNow.fillPrice) * 100))).toBe(expectedBid);
     expect(o.data.orders.find((x: any) => x.id === tp.data.placeOrder.id).status).toBe('CANCELLED');
     const { rows } = await pg.query(`SELECT action FROM audit_events WHERE entity_id = $1 ORDER BY seq`, [sl.data.placeOrder.id]);
     expect(rows.map((r) => r.action)).toEqual(['order.placed', 'order.triggered']);
@@ -876,6 +882,28 @@ describe('stop-loss / take-profit orders', () => {
     expect(minor(after.fees) - minor(before.fees)).toBe(50000n);
     expect(minor(after.balance) - minor(before.balance)).toBe(pnl - 50000n);
     expect(after.marginUsed).toBe(before.marginUsed);
+  });
+
+  it('keeps a limit in pending orders without a position or fee, then exposes its fill as an open position', async () => {
+    const t = await login('trader.one');
+    market.setPrice(instrumentId, 250000n);
+    const balance = async () => (await gql(`{ accountSummary { fees balance marginUsed } }`, {}, { token: t.accessToken })).data.accountSummary;
+    const before = await balance();
+    const pending = (await gql(PLACE, { i: { instrumentId, side: 'BUY', type: 'LIMIT', quantity: 1, limitPrice: '2300.00', idempotencyKey: randomUUID() } }, { token: t.accessToken })).data.placeOrder;
+    expect(pending.status).toBe('OPEN');
+    const view = `query{ positions { instrumentId netQty } orders(status:[OPEN],limit:300){ id type quantity } }`;
+    const waiting = (await gql(view, {}, { token: t.accessToken })).data;
+    expect(waiting.orders.some((o: any) => o.id === pending.id)).toBe(true);
+    expect(waiting.positions.find((p: any) => p.instrumentId === instrumentId)?.netQty ?? 0).toBe(0);
+    expect((await balance()).fees).toBe(before.fees);
+    expect((await balance()).balance).toBe(before.balance);
+    market.setPrice(instrumentId, 220000n);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const after = (await gql(view, {}, { token: t.accessToken })).data;
+    expect(after.orders.some((o: any) => o.id === pending.id)).toBe(false);
+    expect(after.positions.find((p: any) => p.instrumentId === instrumentId).netQty).toBe(1);
+    expect(Number((await balance()).fees) - Number(before.fees)).toBe(250);
+    await gql(PLACE, { i: { instrumentId, side: 'SELL', type: 'MARKET', quantity: 1, idempotencyKey: randomUUID() } }, { token: t.accessToken });
   });
 
   it('exposes order limits and market sessions for the order screen', async () => {
@@ -1465,10 +1493,10 @@ describe('instrument categories and lot details', () => {
     expect(mcx.every((i: { category: string }) => i.category === 'MCX')).toBe(true);
     const mini = (await gql(Q, { c: 'MCX', l: 'MINI' }, { token: t.accessToken })).data.searchInstruments;
     // Minis are listed as rows linked to their Mega contract (same rate), not the separate MCX mini contracts.
-    expect(mini.map((i: { symbol: string }) => i.symbol)).toEqual(expect.arrayContaining(['GOLDM-24Nov2026-LNK', 'SILVERM-24Nov2026-LNK', 'CRUDEOILM-24Nov2026-LNK']));
+    expect(mini.map((i: { symbol: string }) => i.symbol)).toEqual(expect.arrayContaining([`GOLDM-${CONTRACT_LABEL}-LNK`, `SILVERM-${CONTRACT_LABEL}-LNK`, `CRUDEOILM-${CONTRACT_LABEL}-LNK`]));
     expect(mini.map((i: { symbol: string }) => i.symbol)).not.toContain('GOLDM26NOVFUT');
-    expect(mini.find((i: { symbol: string }) => i.symbol === 'GOLDM-24Nov2026-LNK')).toMatchObject({ lotClass: 'MINI', lotLabel: '100 g' });
-    expect(mini.find((i: { symbol: string }) => i.symbol === 'SILVERM-24Nov2026-LNK').lotLabel).toBe('5 kg');
+    expect(mini.find((i: { symbol: string }) => i.symbol === `GOLDM-${CONTRACT_LABEL}-LNK`)).toMatchObject({ lotClass: 'MINI', lotLabel: '100 g' });
+    expect(mini.find((i: { symbol: string }) => i.symbol === `SILVERM-${CONTRACT_LABEL}-LNK`).lotLabel).toBe('5 kg');
     const mega = (await gql(Q, { c: 'MCX', l: 'MEGA' }, { token: t.accessToken })).data.searchInstruments;
     expect(mega.find((i: { symbol: string }) => i.symbol === 'GOLD26NOVFUT')).toMatchObject({ lotClass: 'MEGA', lotLabel: '1 kg' });
     const fx = (await gql(Q, { c: 'FOREX' }, { token: t.accessToken })).data.searchInstruments;

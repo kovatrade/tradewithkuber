@@ -1,7 +1,7 @@
 import { carryForwardMargin, intradayMargin } from './margin';
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import type { Actor } from '../common/context';
 import { AppError, badInput, conflict, notFound } from '../common/errors';
 import { brokerageMinor, feeRule, type FeeRule } from './brokerage';
@@ -54,6 +54,7 @@ type HeldPosition = { netQty: number; avgPriceMinor: bigint; cfDate: string | nu
  * BUY stop-loss / SELL take-profit fire when LTP rises to it.
  */
 export function triggerHit(type: OrderType, side: Side, trigger: bigint, ltp: bigint): boolean {
+  if (ltp <= 0n || trigger <= 0n) return false; // Unknown/empty prices are not trigger crossings.
   const fallsTo = (type === 'STOP_LOSS' && side === 'SELL') || (type === 'TAKE_PROFIT' && side === 'BUY');
   return fallsTo ? ltp <= trigger : ltp >= trigger;
 }
@@ -66,6 +67,8 @@ export function triggerHit(type: OrderType, side: Side, trigger: bigint, ltp: bi
 export class OrdersService implements OnModuleInit {
   private readonly log = new Logger('Orders');
   private matching = false;
+  /** Preserve trigger observations during an in-flight match; never persist tick history. */
+  private readonly pendingMatches = new Map<string, Quote[]>();
 
   constructor(
     private readonly dbs: DbService,
@@ -88,6 +91,14 @@ export class OrdersService implements OnModuleInit {
   private async intradayRates() {
     const [mini, mega] = await Promise.all([this.config.get('trading.intradayMarginPerMiniLot'), this.config.get('trading.intradayMarginPerMegaLot')]);
     return { mini, mega };
+  }
+
+  /** Recheck an accepted or modified order against the latest book after its transaction commits. */
+  private checkCurrentBook(o: OrderRow) {
+    if (o.status !== 'OPEN' || o.type === 'MARKET') return;
+    const q = this.market.quote(o.instrumentId);
+    if (q && (isTrigger(o.type) ? !!o.triggeredAt || triggerHit(o.type, o.side, o.triggerPriceMinor!, q.ltpMinor)
+      : this.venue.limitFillPrice(o.side, o.limitPriceMinor!, q) !== null)) void this.matchOpenLimits([q]);
   }
 
   /** Price × this = value of one lot (MCX GOLD 100, GOLDM 10, SILVER 30 ...; 1 elsewhere). */
@@ -220,7 +231,8 @@ export class OrdersService implements OnModuleInit {
 
       if(!inst.active || (inst.expiry && inst.expiry <= new Date())) throw badInput('This contract is inactive or expired. Choose an available instrument.');
       if(env().MARKET_FEED==='dhan'&&!this.market.hasVerifiedCatalog())throw badInput('Instrument catalog is unavailable or out of date. Wait for a successful refresh.');
-      const q = this.market.quote(inst.id)!;
+      const q = this.market.quote(inst.id);
+      if (!q || (isTrigger(input.type) && q.ltpMinor <= 0n)) throw badInput(closed ?? 'Live prices are updating. Please try again.');
       if (env().MARKET_FEED === 'dhan' && (!q || q.source !== 'DHAN' || Date.now() - q.ts.getTime() > 60_000 || (input.side === 'BUY' ? q.askMinor : q.bidMinor) <= 0n)) throw badInput(closed ?? 'Live prices are updating. Please try again.');
       const [pos] = await tx
         .select()
@@ -304,14 +316,15 @@ export class OrdersService implements OnModuleInit {
       return { order: final, replay: false };
     });
     if (!result.replay) void pubsub.publish(TOPIC.orderUpdate(actor.userId), { orderUpdated: result.order });
+    if (!result.replay) this.checkCurrentBook(result.order);
     return result.order;
   }
 
   /**
    * Change a pending (OPEN) limit / stop-loss / take-profit order before it fills: its price and, optionally, its
    * quantity. The type and side stay the same. The same checks as a new order apply (tick size, market open, a trigger
-   * that is already reached, lot limits, margin for a larger entry). A new limit price that crosses the market fills on
-   * the next price tick, like any resting limit order.
+   * that is already reached, lot limits, margin for a larger entry). A crossing limit modification is
+   * submitted to the matcher after commit, without waiting for another provider tick.
    */
   async modify(actor: Actor, orderId: string, change: { limitPriceMinor?: bigint; triggerPriceMinor?: bigint; quantity?: number }, ip: string) {
     if (actor.role !== 'TRADER') throw new AppError('FORBIDDEN', 'Only traders can change their own orders.');
@@ -320,12 +333,16 @@ export class OrdersService implements OnModuleInit {
       this.config.get('trading.minQty'), this.config.get('trading.maxQtyPerOrder'), this.config.get('trading.maxQtyPerInstrument'), this.intradayRates(),
     ]);
     const o = await this.dbs.serializable(async (tx) => {
+      const cash = await this.ledger.cashAccount(tx, actor.userId, 'SIMULATED');
+      await this.ledger.lock(tx, cash); // Same lock order as placement, fills and exits.
       const [cur] = await tx.select().from(orders).where(eq(orders.id, orderId)).for('update');
       if (!cur || cur.userId !== actor.userId) throw notFound('Order');
       if (cur.status !== 'OPEN') throw badInput(`Order is already ${cur.status.toLowerCase()}.`);
       if (cur.type === 'MARKET') throw badInput('A market order cannot be changed.');
+      if (cur.triggeredAt) throw badInput('This order has already triggered and is waiting for an executable market price. It can no longer be modified.');
       const inst = this.market.instrument(cur.instrumentId);
       if (!inst) throw notFound('Instrument');
+      if (!inst.active || (inst.expiry && inst.expiry <= new Date())) throw badInput('This contract is inactive or expired.');
       const closed = await this.closedReason(inst.exchange);
       if (closed) throw badInput(closed);
       const trig = isTrigger(cur.type);
@@ -339,6 +356,8 @@ export class OrdersService implements OnModuleInit {
       if (px % BigInt(inst.tickMinor) !== 0n) throw badInput(`Price must be a multiple of the tick size (${Number(inst.tickMinor) / 100}).`);
       if (limit === cur.limitPriceMinor && trigger === cur.triggerPriceMinor && quantity === cur.quantity) return cur; // nothing changed
       const q = this.market.quote(inst.id);
+      if (env().MARKET_FEED === 'dhan' && (!this.market.hasVerifiedCatalog() || !q || q.source !== 'DHAN' || Date.now() - q.ts.getTime() > 60_000))
+        throw badInput('Live prices are updating. Please try again.');
       if (trig && q && triggerHit(cur.type, cur.side, trigger!, q.ltpMinor))
         throw badInput(`Trigger ${(Number(trigger) / 100).toFixed(2)} is already reached (LTP ${(Number(q.ltpMinor) / 100).toFixed(2)}). Choose a trigger the price has not reached yet.`);
       if (quantity !== cur.quantity) {
@@ -351,11 +370,10 @@ export class OrdersService implements OnModuleInit {
         if (abs(net + signed) > cfgMaxPos) throw badInput(`Position limit is ${cfgMaxPos} for this instrument.`);
         if (!cur.reduceOnly && quantity > cur.quantity) {
           // A resting entry reserves its full margin: a bigger order needs the extra lots to fit in free funds.
-          const cash = await this.ledger.cashAccount(tx, cur.userId, 'SIMULATED');
-          await this.ledger.lock(tx, cash);
           const extra = intradayMargin(quantity, inst.lotClass, rates.mini, rates.mega) - intradayMargin(cur.quantity, inst.lotClass, rates.mini, rates.mega);
+          const fee = brokerageMinor(await feeRule(this.config), px, quantity, inst.lotClass, this.mult(inst.id));
           const free = (await this.ledger.balance(tx, cash)) - (await this.marginUsed(tx, cur.userId, rates));
-          if (extra > free) throw badInput('Insufficient margin for the bigger order.');
+          if (extra + fee > free) throw badInput('Insufficient margin for the bigger order and brokerage.');
         }
       }
       const [m] = await tx.update(orders).set({ limitPriceMinor: limit, triggerPriceMinor: trigger, quantity, requestedQuantity: quantity, updatedAt: new Date() }).where(eq(orders.id, cur.id)).returning();
@@ -366,6 +384,7 @@ export class OrdersService implements OnModuleInit {
       return m;
     });
     void pubsub.publish(TOPIC.orderUpdate(actor.userId), { orderUpdated: o });
+    this.checkCurrentBook(o);
     return o;
   }
 
@@ -394,7 +413,7 @@ export class OrdersService implements OnModuleInit {
     const brokerCommissionMinor = rate * BigInt(o.quantity);
     const [filled] = await tx
       .update(orders)
-      .set({ status: 'FILLED', quantity: o.quantity, requestedQuantity: o.requestedQuantity ?? o.quantity, brokerIdAtFill: owner?.brokerId ?? null, brokerCommissionMinor, fillPriceMinor: price, filledAt: new Date(), updatedAt: new Date(), ...(triggered ? { triggeredAt: new Date() } : {}) })
+      .set({ status: 'FILLED', quantity: o.quantity, requestedQuantity: o.requestedQuantity ?? o.quantity, brokerIdAtFill: owner?.brokerId ?? null, brokerCommissionMinor, fillPriceMinor: price, filledAt: new Date(), updatedAt: new Date(), ...(triggered ? { triggeredAt: o.triggeredAt ?? new Date() } : {}) })
       .where(and(eq(orders.id, o.id), eq(orders.status, 'OPEN')))
       .returning();
     if (!filled) return o; // someone else filled/cancelled it
@@ -471,85 +490,114 @@ export class OrdersService implements OnModuleInit {
       o.userId,
       'order.filled',
       triggered ? `${o.type === 'STOP_LOSS' ? 'Stop-loss' : 'Take-profit'} triggered` : `Simulated order filled`,
-      `${o.side} ${o.quantity} @ ${(Number(price) / 100).toFixed(2)}${triggered ? ' at LTP' : ''} (simulated fill — not an exchange trade)`,
+      `${o.side} ${o.quantity} @ ${(Number(price) / 100).toFixed(2)}${triggered ? ' at market' : ''} (simulated fill — not an exchange trade)`,
       owner?.isDemo,
     );
     return filled;
   }
 
   private async matchOpenLimits(changed: Quote[]) {
+    const oldest = Date.now() - 60_000;
+    for (const quote of changed) {
+      // MarketData mutates quote objects. Keep observations immutable while awaiting database locks.
+      const q = { ...quote, ts: quote.ts ?? new Date() };
+      const observations = (this.pendingMatches.get(q.instrumentId) ?? []).filter(x => x.ts.getTime() >= oldest);
+      observations.push(q);
+      this.pendingMatches.set(q.instrumentId, observations);
+    }
     if (this.matching) return;
     this.matching = true;
     try {
-      const ids = changed.map((q) => q.instrumentId);
-      const open = await this.dbs.db
-        .select()
-        .from(orders)
-        .where(and(eq(orders.status, 'OPEN'), inArray(orders.type, ['LIMIT', 'STOP_LOSS', 'TAKE_PROFIT']), inArray(orders.instrumentId, ids)))
-        .limit(500);
-      if (!open.length) return;
-      const fees = await feeRule(this.config);
-      const sessions = await this.sessions();
-      const rates = await this.intradayRates();
-      const maxPosition = await this.config.get('trading.maxQtyPerInstrument');
-      for (const o of open) {
-        if(env().MARKET_FEED==='dhan'&&!this.market.hasVerifiedCatalog())continue;
-        const q = this.market.quote(o.instrumentId);
-        if (env().MARKET_FEED === 'dhan' && (!q || q.source !== 'DHAN' || Date.now() - q.ts.getTime() > 60_000)) continue;
-        if (!q) continue;
-        const inst = this.market.instrument(o.instrumentId);
-        if (!inst || !inst.active || (inst.expiry && inst.expiry <= new Date())) continue;
-        if (sessions.enforced && inst && sessions.list.find((x) => x.exchange === inst.exchange)?.isOpen === false) continue; // honor the same timing policy as order placement
-        const trig = isTrigger(o.type);
-        // SL/TP orders are passed at the last traded price once the LTP reaches the trigger.
-        const px = trig ? (triggerHit(o.type, o.side, o.triggerPriceMinor!, q.ltpMinor) ? q.ltpMinor : null) : this.venue.limitFillPrice(o.side, o.limitPriceMinor!, q);
-        if (px === null) continue;
-        try {
-          const filled = await this.dbs.serializable(async (tx) => {
-            const cash = await this.ledger.cashAccount(tx, o.userId, 'SIMULATED');
-            await this.ledger.lock(tx, cash);
-            const [cur] = await tx.select().from(orders).where(eq(orders.id, o.id)).for('update');
-            if (cur?.status !== 'OPEN') return null;
-            const [p] = await tx.select().from(positions).where(and(eq(positions.userId, o.userId), eq(positions.instrumentId, o.instrumentId), eq(positions.mode, 'SIMULATED')));
-            const net = p?.netQty ?? 0;
-            const reducing = net * (cur.side === 'BUY' ? 1 : -1) < 0;
-            if (cur.reduceOnly && !reducing) {
-              const [cancelled] = await tx.update(orders).set({ status: 'CANCELLED', rejectReason: 'Protected position closed.', updatedAt: new Date() }).where(eq(orders.id, cur.id)).returning();
-              await this.audit.record(tx, { action: 'order.cancelled', entityType: 'order', entityId: cur.id, outcome: 'SUCCESS', metadata: { reason: 'Protected position closed.', userId: o.userId } });
-              return cancelled;
-            }
-            const quantity = cur.reduceOnly ? Math.min(cur.quantity, abs(net)) : cur.quantity;
-            const signed = cur.side === 'BUY' ? quantity : -quantity;
-            let reject: string | null = null;
-            if (opensExposure(net, signed)) {
-              const [owner] = await tx.select().from(users).where(eq(users.id, o.userId));
-              if (owner.riskState === 'CUT') reject = 'New trades are paused after the loss limit was reached.';
-              else if (abs(net + signed) > maxPosition) reject = `Position limit is ${maxPosition} for this instrument.`;
-              else {
-                const reserved = cur.reduceOnly ? 0n : intradayMargin(cur.quantity, inst.lotClass, rates.mini, rates.mega);
-                const required = await this.marginUsed(tx, o.userId, rates) - reserved - await this.positionMargin(p, inst.lotClass, rates, this.mult(inst.id))
-                  + intradayMargin(net + signed, inst.lotClass, rates.mini, rates.mega) + brokerageMinor(fees, px, quantity, inst.lotClass, this.mult(inst.id));
-                if (required > await this.ledger.balance(tx, cash) + this.closingPnl(p, signed, px, this.mult(inst.id))) reject = 'Insufficient margin.';
-              }
-            }
-            if (reject) {
-              const [rejected] = await tx.update(orders).set({ status: 'REJECTED', rejectReason: reject, updatedAt: new Date() }).where(eq(orders.id, cur.id)).returning();
-              await this.audit.record(tx, { action: 'order.rejected', entityType: 'order', entityId: cur.id, outcome: 'DENIED', metadata: { reason: reject, userId: o.userId } });
-              await this.notifications.notify(tx, o.userId, 'order.rejected', 'Order rejected', reject);
-              return rejected;
-            }
-            const f = await this.fill(tx, { ...cur, quantity, requestedQuantity: cur.requestedQuantity ?? cur.quantity }, px, fees, trig, cash);
-            // System action (matcher): no request IP of its own, so record where the order was placed from.
-            await this.audit.record(tx, { action: trig ? 'order.triggered' : 'order.filled', entityType: 'order', entityId: o.id, outcome: 'SUCCESS', metadata: { price: px, quantity, requestedQuantity: cur.requestedQuantity ?? cur.quantity, type: o.type, trigger: o.triggerPriceMinor, venue: 'SIMULATED', userId: o.userId, placedFromIp: o.clientIp, placedSessionId: o.sessionId } });
-            return f;
-          });
-          if (filled) void pubsub.publish(TOPIC.orderUpdate(o.userId), { orderUpdated: filled });
-        } catch (e) {
-          this.log.error(`limit match failed for ${o.id}: ${(e as Error).message}`);
-        }
+      while (this.pendingMatches.size) {
+        const observations = new Map(this.pendingMatches);
+        this.pendingMatches.clear();
+        await this.matchPendingOrders(observations);
       }
+    } catch (e) {
+      this.log.error(`Pending-order matching failed: ${(e as Error).message}`);
     } finally {
       this.matching = false;
+    }
+  }
+
+  private async matchPendingOrders(observations: Map<string, Quote[]>) {
+    const open = await this.dbs.db.select().from(orders)
+      .where(and(eq(orders.status, 'OPEN'), inArray(orders.type, ['LIMIT', 'STOP_LOSS', 'TAKE_PROFIT']), inArray(orders.instrumentId, [...observations.keys()])))
+      .orderBy(asc(orders.createdAt), asc(orders.id));
+    if (!open.length) return;
+    const [fees, rates, maxPosition] = await Promise.all([feeRule(this.config), this.intradayRates(), this.config.get('trading.maxQtyPerInstrument')]);
+    for (const o of open) {
+      // Most resting orders are far from execution. Avoid locking their cash account on every tick;
+      // this is only a candidate filter, with authoritative checks repeated inside the transaction.
+      const observed = observations.get(o.instrumentId) ?? [];
+      const quote = this.market.quote(o.instrumentId);
+      if (!quote) continue;
+      if (isTrigger(o.type)) {
+        if (!o.triggeredAt && ![quote, ...observed].some(q => triggerHit(o.type, o.side, o.triggerPriceMinor!, q.ltpMinor))) continue;
+      } else if (this.venue.limitFillPrice(o.side, o.limitPriceMinor!, quote) === null) continue;
+      try {
+        const result = await this.dbs.serializable(async (tx) => {
+          const cash = await this.ledger.cashAccount(tx, o.userId, 'SIMULATED');
+          await this.ledger.lock(tx, cash);
+          let [cur] = await tx.select().from(orders).where(eq(orders.id, o.id)).for('update');
+          if (cur?.status !== 'OPEN') return null;
+          // Read price, rules and current order only AFTER locking. A concurrent modification may
+          // have moved the limit/trigger or changed the quantity since the candidate query.
+          const inst = this.market.instrument(cur.instrumentId);
+          if (!inst || !inst.active || (inst.expiry && inst.expiry <= new Date())) return null;
+          if (await this.closedReason(inst.exchange)) return null;
+          const q = this.market.quote(cur.instrumentId);
+          if (!q) return null;
+          if (env().MARKET_FEED === 'dhan' && (!this.market.hasVerifiedCatalog() || q.source !== 'DHAN' || Date.now() - q.ts.getTime() > 60_000)) return null;
+          const trig = isTrigger(cur.type);
+          const [p] = await tx.select().from(positions).where(and(eq(positions.userId, cur.userId), eq(positions.instrumentId, cur.instrumentId), eq(positions.mode, 'SIMULATED')));
+          const net = p?.netQty ?? 0;
+          const reducing = net * (cur.side === 'BUY' ? 1 : -1) < 0;
+          if (cur.reduceOnly && !reducing) {
+            const [cancelled] = await tx.update(orders).set({ status: 'CANCELLED', rejectReason: 'Protected position closed.', updatedAt: new Date() }).where(eq(orders.id, cur.id)).returning();
+            await this.audit.record(tx, { action: 'order.cancelled', entityType: 'order', entityId: cur.id, outcome: 'SUCCESS', metadata: { reason: 'Protected position closed.', userId: cur.userId } });
+            return cancelled;
+          }
+          let triggeredNow = false;
+          if (trig && !cur.triggeredAt) {
+            const since = (cur.updatedAt ?? cur.createdAt)?.getTime() ?? 0;
+            const crossed = triggerHit(cur.type, cur.side, cur.triggerPriceMinor!, q.ltpMinor) || (observations.get(cur.instrumentId) ?? [])
+              .some(x => x.ts.getTime() >= since && (env().MARKET_FEED !== 'dhan' || (x.source === 'DHAN' && Date.now() - x.ts.getTime() <= 60_000)) && triggerHit(cur.type, cur.side, cur.triggerPriceMinor!, x.ltpMinor));
+            if (!crossed) return null;
+            [cur] = await tx.update(orders).set({ triggeredAt: new Date() }).where(eq(orders.id, cur.id)).returning();
+            triggeredNow = true;
+          }
+          // A triggered stop is a market order, not a guaranteed execution at its trigger or LTP.
+          // Latch the trigger even with no executable touch, so a bounce cannot reset the stop.
+          const touch = cur.side === 'BUY' ? q.askMinor : q.bidMinor;
+          const px = trig ? (touch > 0n ? this.venue.marketFillPrice(cur.side, q) : null) : this.venue.limitFillPrice(cur.side, cur.limitPriceMinor!, q);
+          if (px === null) return triggeredNow ? cur : null;
+          const quantity = cur.reduceOnly ? Math.min(cur.quantity, abs(net)) : cur.quantity;
+          const signed = cur.side === 'BUY' ? quantity : -quantity;
+          let reject: string | null = null;
+          if (opensExposure(net, signed)) {
+            const [owner] = await tx.select().from(users).where(eq(users.id, cur.userId));
+            if (owner.riskState === 'CUT') reject = 'New trades are paused after the loss limit was reached.';
+            else if (abs(net + signed) > maxPosition) reject = `Position limit is ${maxPosition} for this instrument.`;
+            else {
+              const reserved = cur.reduceOnly ? 0n : intradayMargin(cur.quantity, inst.lotClass, rates.mini, rates.mega);
+              const required = await this.marginUsed(tx, cur.userId, rates) - reserved - await this.positionMargin(p, inst.lotClass, rates, this.mult(inst.id))
+                + intradayMargin(net + signed, inst.lotClass, rates.mini, rates.mega) + brokerageMinor(fees, px, quantity, inst.lotClass, this.mult(inst.id));
+              if (required > await this.ledger.balance(tx, cash) + this.closingPnl(p, signed, px, this.mult(inst.id))) reject = 'Insufficient margin.';
+            }
+          }
+          if (reject) {
+            const [rejected] = await tx.update(orders).set({ status: 'REJECTED', rejectReason: reject, updatedAt: new Date() }).where(eq(orders.id, cur.id)).returning();
+            await this.audit.record(tx, { action: 'order.rejected', entityType: 'order', entityId: cur.id, outcome: 'DENIED', metadata: { reason: reject, userId: cur.userId } });
+            await this.notifications.notify(tx, cur.userId, 'order.rejected', 'Order rejected', reject);
+            return rejected;
+          }
+          const f = await this.fill(tx, { ...cur, quantity, requestedQuantity: cur.requestedQuantity ?? cur.quantity }, px, fees, trig, cash);
+          await this.audit.record(tx, { action: trig ? 'order.triggered' : 'order.filled', entityType: 'order', entityId: cur.id, outcome: 'SUCCESS', metadata: { price: px, quantity, requestedQuantity: cur.requestedQuantity ?? cur.quantity, type: cur.type, trigger: cur.triggerPriceMinor, venue: 'SIMULATED', userId: cur.userId, placedFromIp: cur.clientIp, placedSessionId: cur.sessionId } });
+          return f;
+        });
+        if (result) void pubsub.publish(TOPIC.orderUpdate(o.userId), { orderUpdated: result });
+      } catch (e) { this.log.error(`limit match failed for ${o.id}: ${(e as Error).message}`); }
     }
   }
 

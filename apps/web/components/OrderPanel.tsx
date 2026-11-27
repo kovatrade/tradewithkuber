@@ -16,7 +16,7 @@ interface Preview { price: string; value: string; intradayMargin: string; carryF
 
 type OType = 'MARKET' | 'LIMIT' | 'STOP_LOSS';
 interface Rules { minQty: number; maxQtyPerOrder: number; maxQtyPerInstrument: number; brokeragePerLot?: string; brokeragePerMegaLot?: string; marketHoursEnforced: boolean; sessions: { exchange: string; open: string; close: string; isOpen: boolean; message?: string }[] }
-const TYPE_LABEL: Record<OType, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss' };
+const TYPE_LABEL: Record<OType, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)' };
 const isTrig = (t: OType) => t === 'STOP_LOSS';
 /** Does the trigger fire when the LTP falls to it (else when it rises)? Mirrors the API. */
 const firesOnFall = (t: OType, s: Side) => t === 'STOP_LOSS' && s === 'SELL';
@@ -96,7 +96,7 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
     void pos.refetch();
     if (o.status === 'REJECTED') { playTone('reject', prefs.sounds); toast(`Order rejected: ${o.rejectReason}`, true); }
     else if (o.status === 'FILLED') { playTone('fill', prefs.sounds); toast(`${side === 'BUY' ? 'Bought' : 'Sold'} ${n} ${scriptTitle(i)} at ₹${inr(o.fillPrice)}`); }
-    else { playTone('placed', prefs.sounds); toast(isTrig(type) ? `${TYPE_LABEL[type]} set. It fills at the LTP when the price reaches ₹${inr(price)}.` : 'Limit order placed. It executes when the price reaches your limit.'); }
+    else { playTone('placed', prefs.sounds); toast(isTrig(type) ? `${TYPE_LABEL[type]} set. It executes at market after LTP reaches ₹${inr(price)}.` : 'Limit order placed. It executes when the price reaches your limit.'); }
   };
 
   useEffect(() => {
@@ -166,7 +166,7 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
               )}
               {price && priceErr ? <span className="err">{priceErr}</span> : (
                 <span className="hint">
-                  {type === 'LIMIT' ? 'Executes only at this price or better' : `${TYPE_LABEL[type]}: when the LTP ${firesOnFall(type, side) ? 'falls to' : 'rises to'} this price, the order is filled at the LTP.`}
+                  {type === 'LIMIT' ? 'Executes only at this price or better' : `${TYPE_LABEL[type]}: when the LTP ${firesOnFall(type, side) ? 'falls to' : 'rises to'} this price, it executes at the available market price, which may differ from the trigger.`}
                 </span>
               )}
             </>
@@ -196,7 +196,7 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
             ['Margin required', `₹${inr(preview.intradayMargin)}`],
             ['Carry-forward margin', `₹${inr(preview.carryForwardMargin)}`],
           ]}
-          warning={type === 'MARKET' ? demo ? 'Market orders execute at the best available simulated price, which can differ slightly from the estimate.' : 'Market orders execute at the best available price, which can differ slightly from the estimate.' : isTrig(type) ? 'When triggered, this order is filled at the last traded price, which can be worse than your trigger in a fast market.' : undefined}
+          warning={type === 'MARKET' ? demo ? 'Market orders execute at the best available simulated price, which can differ slightly from the estimate.' : 'Market orders execute at the best available price, which can differ slightly from the estimate.' : isTrig(type) ? 'When triggered, this order executes at the available bid or ask. The fill price may be worse than the trigger, especially after a price gap.' : undefined}
           confirmLabel={`Confirm ${side === 'BUY' ? 'buy' : 'sell'}`}
           tone={side === 'BUY' ? 'buy' : 'sell'}
           pending={place.pending}
@@ -225,7 +225,7 @@ export function PositionTradeDialog({ instrumentId, side, qty, onClose }: { inst
 /** Waiting limit / stop-loss orders on this script, each with Modify: shown with the ticket so they can be changed. */
 function PendingOrders({ instrumentId }: { instrumentId: string }) {
   const { data, refetch } = useQuery<{ orders: (PendingOrder & { status: string })[] }>(
-    `query($s:[OrderStatus!]){ orders(status:$s, limit:50){ id instrumentId status side type quantity limitPrice triggerPrice instrument{ symbol name expiry exchange category } } }`, { s: ['OPEN'] }, { pollMs: 5000 });
+    `query($s:[OrderStatus!]){ orders(status:$s, limit:50){ id instrumentId status side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange category } } }`, { s: ['OPEN'] }, { pollMs: 5000 });
   const [editing, setEditing] = useState<PendingOrder | null>(null);
   const waiting = (data?.orders ?? []).filter((o) => o.instrumentId === instrumentId && o.type !== 'MARKET');
   if (!waiting.length) return null;
@@ -235,7 +235,7 @@ function PendingOrders({ instrumentId }: { instrumentId: string }) {
       {waiting.map((o) => (
         <button key={o.id} type="button" className="pending-order" onClick={() => setEditing(o)}>
           <span className={o.side === 'BUY' ? 'pos w6' : 'neg w6'}>{o.side}</span>
-          <span className="grow">{o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL' : 'Target'} · {o.quantity} lot{o.quantity > 1 ? 's' : ''} @ ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</span>
+          <span className="grow">{o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'} · {o.quantity} lot{o.quantity > 1 ? 's' : ''} @ ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</span>
           <span className="brand w6">Modify</span>
         </button>
       ))}

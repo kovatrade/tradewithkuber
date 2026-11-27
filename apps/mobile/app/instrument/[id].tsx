@@ -195,7 +195,7 @@ export default function StockScreen() {
 
 type OType = 'MARKET' | 'LIMIT' | 'STOP_LOSS';
 interface Rules { minQty: number; maxQtyPerOrder: number; maxQtyPerInstrument: number; brokeragePerLot?: string; brokeragePerMegaLot?: string; sessions: { exchange: string; open: string; close: string; isOpen: boolean; message?: string }[] }
-const TYPE_LABEL: Record<OType, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss' };
+const TYPE_LABEL: Record<OType, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)' };
 const isTrig = (t: OType) => t === 'STOP_LOSS';
 const firesOnFall = (t: OType, s: Side) => t === 'STOP_LOSS' && s === 'SELL';
 const roundToTick = (v: number, tick: number) => { const t = Math.round(tick * 100); return (Math.max(t, Math.round((v * 100) / t) * t) / 100).toFixed(2); };
@@ -272,7 +272,7 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
           {session?.isOpen && (
             <Row gap={6}><View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: session.isOpen ? t.pos : t.neg }} /><T v="xs" c="text2">{session.isOpen ? `${i.exchange} open · ${session.open}–${session.close} IST` : session.message}</T></Row>
           )}
-          <Chips fill value={type} onChange={(k) => { setType(k); setPrice(''); }} items={allowAdvanced ? [{ k: 'MARKET', label: 'Market' }, { k: 'LIMIT', label: 'Limit' }, { k: 'STOP_LOSS', label: 'SL' }] : [{ k: 'MARKET', label: 'Market' }]} />
+          <Chips fill value={type} onChange={(k) => { setType(k); setPrice(''); }} items={allowAdvanced ? [{ k: 'MARKET', label: 'Market' }, { k: 'LIMIT', label: 'Limit' }, { k: 'STOP_LOSS', label: 'SL-M' }] : [{ k: 'MARKET', label: 'Market' }]} />
           <Row style={{ alignItems: 'flex-start' }}>
             <View style={{ flex: 1.2, gap: 6 }}>
               <T v="sm" c="text2" w="500">Quantity (lots)</T>
@@ -301,7 +301,7 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
               })}
             </Row>
           )}
-          {isTrig(type) && <T v="xs">{TYPE_LABEL[type]}: when the LTP {firesOnFall(type, side) ? 'falls to' : 'rises to'} your trigger, the order is filled at the LTP.</T>}
+          {isTrig(type) && <T v="xs">{TYPE_LABEL[type]}: when the LTP {firesOnFall(type, side) ? 'falls to' : 'rises to'} your trigger, it executes at the available market price, which may differ from the trigger.</T>}
           <Divider />
           <Lines lines={[ ['Market price', q ? `₹${inr(q.ltp)}` : '—'], ['Order value', preview ? `₹${inr(preview.value)}` : '—'], ['Intraday margin', preview ? `₹${inr(preview.intradayMargin)}` : '—'], ['C/F margin', preview ? `₹${inr(preview.carryForwardMargin)}` : '—'] ]} />
           {session && !session.isOpen ? <Notice tone="warn">{session.message}</Notice> : err ? <Notice tone="err">{err}</Notice> : null}
@@ -320,7 +320,7 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
           <Row gap={S[2]}><Badge text={side === 'BUY' ? 'Buy' : 'Sell'} tone={side === 'BUY' ? 'ok' : 'bad'} /><View style={{ flex: 1, minWidth: 0 }}><ScriptName i={i} /></View></Row>
           <Lines lines={[['Order type', TYPE_LABEL[type]], ['Quantity', n], [type === 'MARKET' ? 'Estimated price' : type === 'LIMIT' ? 'Limit price' : 'Trigger (LTP)', `₹${inr(preview.price)}`], ['Order value', `₹${inr(preview.value)}`], ['Intraday margin', `₹${inr(preview.intradayMargin)}`], ['C/F margin', `₹${inr(preview.carryForwardMargin)}`]]} />
           {type === 'MARKET' && <Notice>{demo ? 'Market orders execute at the best simulated price, which can differ slightly from the estimate.' : 'Market orders execute at the best available price, which can differ slightly from the estimate.'}</Notice>}
-          {isTrig(type) && <Notice>When triggered, this order is filled at the last traded price, which can be worse than your trigger in a fast market.</Notice>}
+          {isTrig(type) && <Notice>When triggered, this order executes at the available bid or ask. The fill price may be worse than the trigger, especially after a price gap.</Notice>}
           {session?.isOpen === false ? <Notice tone="warn">{session.message}</Notice> : err && <Notice tone="err">{err}</Notice>}
           <Row>
             <Button block size="lg" title="Edit" onPress={() => setReview(false)} />

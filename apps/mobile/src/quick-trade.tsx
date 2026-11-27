@@ -58,7 +58,7 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
   const preview = estimate.data?.orderPreview;
   // Waiting limit / stop-loss orders on this script: shown here so they can be changed from the position.
   const pending = useQuery<{ orders: (PendingOrder & { status: string })[] }>(
-    `query($s:[OrderStatus!]){ orders(status:$s, limit:50){ id instrumentId status side type quantity limitPrice triggerPrice instrument{ symbol name expiry exchange } } }`, { s: ['OPEN'] }, 5000);
+    `query($s:[OrderStatus!]){ orders(status:$s, limit:50){ id instrumentId status side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange } } }`, { s: ['OPEN'] }, 5000);
   const waiting = (pending.data?.orders ?? []).filter((o) => o.instrumentId === instrumentId && o.type !== 'MARKET');
   const [editing, setEditing] = useState<PendingOrder | null>(null);
 
@@ -118,13 +118,14 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
             <Pressable key={o.id} onPress={() => setEditing(o)} accessibilityRole="button" accessibilityLabel={`Modify ${o.type === 'LIMIT' ? 'limit' : 'stop-loss'} order`}
               style={{ flexDirection: 'row', alignItems: 'center', gap: S[2], borderWidth: StyleSheet.hairlineWidth, borderColor: t.line, borderRadius: R.md, paddingVertical: 8, paddingHorizontal: S[3] }}>
               <T v="sm" w="700" c={o.side === 'BUY' ? 'pos' : 'neg'}>{o.side}</T>
-              <T v="sm" w="600" style={{ flex: 1 }}>{o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL' : 'Target'} · {o.quantity} lot{o.quantity > 1 ? 's' : ''} @ ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</T>
+              <T v="sm" w="600" style={{ flex: 1 }}>{o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'} · {o.quantity} lot{o.quantity > 1 ? 's' : ''} @ ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</T>
               <T v="sm" c="brand" w="700">Modify</T>
             </Pressable>
           ))}
         </View>
       )}
-      <Chips fill value={type} onChange={(v) => { setType(v); setPrice(''); }} items={allowAdvanced ? [{ k: 'MARKET', label: 'Market' }, { k: 'LIMIT', label: 'Limit' }, { k: 'STOP_LOSS', label: 'SL' }] : [{ k: 'MARKET', label: 'Market' }]} />
+      <Chips fill value={type} onChange={(v) => { setType(v); setPrice(''); }} items={allowAdvanced ? [{ k: 'MARKET', label: 'Market' }, { k: 'LIMIT', label: 'Limit' }, { k: 'STOP_LOSS', label: 'SL-M' }] : [{ k: 'MARKET', label: 'Market' }]} />
+      {type === 'STOP_LOSS' && <T v="xs" c="text2">Protects an existing position. LTP activates the stop; execution uses the available bid or ask and can differ from the trigger.</T>}
       <Row style={{ alignItems: 'flex-start' }}>
         <View style={{ flex: 1, gap: 4 }}>
           <T v="sm" c="text2" w="500">Lots</T>
@@ -190,12 +191,12 @@ function Grid({ rows }: { rows: [string, string, string, string][] }) {
 
 /* ============================================================== trade book */
 interface Trade {
-  id: string; side: Side; type: string; quantity: number; status: string; limitPrice?: string; triggerPrice?: string; fillPrice?: string;
+  id: string; side: Side; type: string; quantity: number; status: string; limitPrice?: string; triggerPrice?: string; triggeredAt?: string; fillPrice?: string;
   rejectReason?: string; createdAt: string; filledAt?: string; realizedPnl?: string; brokerage?: string; heldSeconds?: number; username?: string;
   instrumentId: string; instrument?: { id: string; symbol: string; name: string; expiry?: string; exchange?: string };
 }
-const TRADE_FIELDS = 'id side type quantity status limitPrice triggerPrice fillPrice rejectReason createdAt filledAt realizedPnl brokerage heldSeconds username instrumentId instrument{ id symbol name expiry exchange }';
-const TYPE_LABEL: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss', TAKE_PROFIT: 'Take-profit' };
+const TRADE_FIELDS = 'id side type quantity status limitPrice triggerPrice triggeredAt fillPrice rejectReason createdAt filledAt realizedPnl brokerage heldSeconds username instrumentId instrument{ id symbol name expiry exchange }';
+const TYPE_LABEL: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
 type BookTab = 'success' | 'pending' | 'rejected';
 const BOOK: Record<BookTab, { label: string; s: string[] }> = { success: { label: 'Success', s: ['FILLED'] }, pending: { label: 'Pending', s: ['OPEN'] }, rejected: { label: 'Rejected', s: ['REJECTED', 'CANCELLED'] } };
 

@@ -12,7 +12,7 @@ import { useMutation, useQuery } from '@/lib/hooks';
 import { Icon } from './icons';
 import { PositionTradeDialog } from './OrderPanel';
 import { ScriptName } from './ScriptName';
-import { ModifyOrderDialog } from './ModifyOrder';
+import { ModifyOrderDialog, type PendingOrder } from './ModifyOrder';
 import { Private, usePrefs } from '@/lib/prefs';
 import { Change, Confirm, Dialog, Empty, ErrorState, Mark, Metrics, SkeletonRows, Status, useToast } from './ui';
 import { EVIDENCE_FIELDS, newPaymentDraft, paymentError, paymentInput, PaymentReferenceFields, ReceivingAccountPicker, PaymentEvidenceDetails, type PaymentEvidence } from './payment-details';
@@ -191,7 +191,9 @@ export interface Summary { creditBalance: string; balance: string; available: st
 export const SUMMARY_Q = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl unrealizedPnl fees deposits withdrawals openPositions openOrders } }`;
 
 export function useSummary(userId?: string) {
-  return useQuery<{ accountSummary: Summary }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
+  const query = useQuery<{ accountSummary: Summary }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
+  useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void query.refetch(); }), [userId, query.refetch]);
+  return query;
 }
 
 /** Portfolio header: one big number, supporting metrics in a divided strip. */
@@ -918,7 +920,7 @@ export function Movers() {
 }
 
 /* ======================================================================= orders */
-export const ORDER_TYPE: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss', TAKE_PROFIT: 'Take-profit' };
+export const ORDER_TYPE: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
 export interface Order { id: string; instrumentId?: string; side: 'BUY' | 'SELL'; type: string; quantity: number; limitPrice?: string; triggerPrice?: string; triggeredAt?: string; fillPrice?: string; status: string; venue: string; rejectReason?: string; createdAt: string; filledAt?: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; category?: string } }
 export const ORDER_FIELDS = 'id instrumentId side type quantity limitPrice triggerPrice triggeredAt fillPrice status venue rejectReason createdAt filledAt instrument{ symbol name expiry exchange category }';
 
@@ -994,6 +996,7 @@ export function OrdersTable({ userId, statuses, canCancel, emptyTitle = 'No orde
 interface Position { id: string; instrumentId: string; netQty: number; avgPrice: string; realizedPnl: string; unrealizedPnl?: string; ltp?: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; category?: string } }
 export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade?: boolean }) {
   const toast = useToast();
+  const [pendingEdit, setPendingEdit] = useState<PendingOrder | null>(null);
   const [exitBusy, setExitBusy] = useState<string | null>(null);
   const exitPending = useRef(false);
   const exitKeys = useRef(new Map<string, string>());
@@ -1010,12 +1013,13 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
     } catch (e) { toast((e as Error).message); }
     finally { exitPending.current = false; setExitBusy(null); void refetch(); }
   };
-  const { data, loading, error, refetch } = useQuery<{ positions: Position[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category } } }`, { u: userId }, { pollMs: 3000 });
+  const { data, loading, error, refetch } = useQuery<{ positions: Position[]; orders: PendingOrder[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category } } orders(userId:$u,status:[OPEN],limit:300){ id instrumentId side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange category } } }`, { u: userId }, { pollMs: 3000 });
+  useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void refetch(); }), [userId, refetch]);
   if (loading && !data) return <SkeletonRows />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   // Only open positions: once a position is exited it leaves this list (its trades stay in Orders).
   const open = data!.positions.filter((p) => p.netQty !== 0);
-  if (!open.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Link className="btn btn-sm btn-primary" href="/trader">Explore instruments</Link> : undefined}>A position opens when a buy or sell order is executed. Exited trades are in Orders.</Empty>;
+  if (!open.length && !data!.orders.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Link className="btn btn-sm btn-primary" href="/trader">Explore instruments</Link> : undefined}>A position opens when a buy or sell order is executed. Exited trades are in Orders.</Empty>;
   const total = open.reduce((a, p) => a + Number(p.unrealizedPnl ?? 0), 0).toFixed(2);
   // Tapping a position opens the buy / sell ticket (set to exit it), not the instrument page.
   const name = (p: Position) => canTrade
@@ -1023,6 +1027,25 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
     : <ScriptName i={p.instrument} size="sm" />;
   return (
     <>
+      {data!.orders.length > 0 && (
+        <section aria-label="Pending orders" style={{ padding: 16, borderBottom: '1px solid var(--line)' }}>
+          <h3>Pending orders ({data!.orders.length})</h3>
+          <p className="t3 sm">Waiting orders are not open positions. Quantity, P&amp;L and brokerage change only after execution.</p>
+          <div className="list">
+            {data!.orders.map(o => (
+              <div className="list-row" key={o.id}>
+                <div className="grow">
+                  <ScriptName i={o.instrument} size="sm" />
+                  <div className="t3 num">{o.side} {o.quantity} lot{o.quantity === 1 ? '' : 's'} · {o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'} · {o.triggeredAt ? 'Triggered; waiting for price' : 'Pending'}</div>
+                  <div className="t3 num">{o.type === 'LIMIT' ? 'Limit price' : 'Trigger price'} ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</div>
+                </div>
+                {canTrade && <button type="button" className="btn btn-sm" onClick={() => setPendingEdit(o)}>{o.triggeredAt ? 'Manage' : 'Modify / Cancel'}</button>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {open.length > 0 && <>
       <div className="spread" style={{ padding: '12px 16px', borderBottom: '1px solid var(--line)' }}>
         <span className="t2">Total open P&L</span>
         <span className={`num w6 ${tone(total)}`} style={{ fontSize: 18 }}>{inr(total, { sign: true })}</span>
@@ -1061,6 +1084,8 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
           </tbody>
         </table>
       </div>
+      </>}
+      {pendingEdit && <ModifyOrderDialog o={pendingEdit} onClose={() => setPendingEdit(null)} onDone={() => { setPendingEdit(null); void refetch(); }} />}
       {trade && <PositionTradeDialog instrumentId={trade.instrumentId} side={trade.netQty > 0 ? 'SELL' : 'BUY'} qty={String(Math.abs(trade.netQty))} onClose={() => { setTrade(null); void refetch(); }} />}
     </>
   );

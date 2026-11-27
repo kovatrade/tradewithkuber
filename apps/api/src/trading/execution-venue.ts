@@ -23,13 +23,16 @@ export class SimulatedVenue implements ExecutionVenue {
 
   /** Paper fill at the touch: buys lift the ask, sells hit the bid. */
   marketFillPrice(side: Side, q: Quote) {
-    return side === 'BUY' ? q.askMinor : q.bidMinor;
+    const price = side === 'BUY' ? q.askMinor : q.bidMinor;
+    if (price <= 0n) throw new AppError('BAD_USER_INPUT', `No executable ${side === 'BUY' ? 'ask' : 'bid'} price is available. Wait for a fresh quote.`);
+    return price;
   }
 
   /** Limit fills when the touch crosses the limit; fill at the better of touch and limit. */
   limitFillPrice(side: Side, limit: bigint, q: Quote) {
-    if (side === 'BUY') return q.askMinor <= limit ? q.askMinor : null;
-    return q.bidMinor >= limit ? q.bidMinor : null;
+    const price = side === 'BUY' ? q.askMinor : q.bidMinor;
+    if (price <= 0n) return null;
+    return (side === 'BUY' ? price <= limit : price >= limit) ? price : null;
   }
 }
 

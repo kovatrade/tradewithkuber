@@ -345,7 +345,7 @@ export const orders = pgTable(
     /** An exit must never turn into an entry after another order closes the position. */
     reduceOnly: boolean('reduce_only').notNull().default(false),
     limitPriceMinor: money('limit_price_minor'),
-    /** STOP_LOSS / TAKE_PROFIT: the last traded price that triggers the order; it then fills at LTP. */
+    /** STOP_LOSS / TAKE_PROFIT: the last traded price that triggers the order; it then executes at the available bid (SELL) or ask (BUY). */
     triggerPriceMinor: money('trigger_price_minor'),
     triggeredAt: ts('triggered_at'),
     fillPriceMinor: money('fill_price_minor'),
