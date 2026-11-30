@@ -1,9 +1,10 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScriptName } from '@/components/ScriptName';
 import { useLiveQuotes } from '@/components/trading';
 import { Dialog, useToast } from '@/components/ui';
-import { gql } from '@/lib/api';
+import { gql, subscribe } from '@/lib/api';
+import { useQuery } from '@/lib/hooks';
 import { inr, scriptTitle } from '@/lib/format';
 
 export interface PendingOrder {
@@ -12,6 +13,30 @@ export interface PendingOrder {
   instrumentId?: string; instrument?: { symbol: string; name?: string; expiry?: string | null; exchange?: string; category?: string } | null;
 }
 const KIND: Record<string, string> = { LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
+
+export type PlacedOrder = PendingOrder & { status: string };
+/** Keep the just-submitted order editable until it executes or is cancelled. */
+export function PlacedOrderActions({ order, onDismiss }: { order: PlacedOrder; onDismiss: () => void }) {
+  const [modify, setModify] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const result = useQuery<{ orders: PlacedOrder[] }>(`query($id:ID!){orders(orderId:$id,limit:1){id instrumentId type side quantity limitPrice triggerPrice triggeredAt status instrument{symbol name expiry exchange}}}`, { id: order.id }, { pollMs: 3000, skip: finished });
+  const current = result.data?.orders.find(o => o.id === order.id) ?? order;
+  const available = !result.data || result.data.orders.some(o => o.id === order.id);
+  const waiting = !finished && available && current.status === 'OPEN';
+  useEffect(() => { if (!waiting) { setModify(false); setFinished(true); } }, [waiting]);
+  useEffect(() => finished ? undefined : subscribe<{ orderUpdated: { id: string } }>(`subscription{orderUpdated{id}}`, {}, d => {
+    if (d.orderUpdated.id === order.id) void result.refetch();
+  }), [finished, order.id, result.refetch]);
+  return <div className="stack" role="status">
+    <p className="sm">{!available ? 'Check Orders for the latest status.' : waiting ? `${current.side === 'BUY' ? 'Buy' : 'Sell'} ${current.quantity} lot${current.quantity === 1 ? '' : 's'} · ${KIND[current.type]} pending at ₹${inr(current.limitPrice ?? current.triggerPrice)}` : current.status === 'FILLED' ? 'Order executed. You can view the fill in Orders.' : 'Order is no longer pending.'}</p>
+    {result.error && <p className="neg sm">Unable to refresh order status. Open Orders to check it.</p>}
+    <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+      {waiting && <button className="btn btn-primary" disabled={!!result.error} onClick={() => setModify(true)}>Modify order</button>}
+      <button className="btn" onClick={onDismiss}>New order</button>
+    </div>
+    {modify && <ModifyOrderDialog key={current.id} o={current} onClose={() => setModify(false)} onDone={() => { setModify(false); void result.refetch(); }} />}
+  </div>;
+}
 
 /**
  * Change a waiting limit / stop-loss / take-profit order before it fills: move its price (and lots) to suit the

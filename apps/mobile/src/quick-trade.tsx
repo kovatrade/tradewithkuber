@@ -8,7 +8,7 @@
  */
 import { scriptTitle } from './names';
 import { ScriptName } from './script-name';
-import { ModifyOrderSheet, type PendingOrder } from './modify-order';
+import { ModifyOrderSheet, PlacedOrderActions, type PendingOrder, type PlacedOrder } from './modify-order';
 import { router } from 'expo-router';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -44,6 +44,7 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
   useEffect(() => { if (!allowAdvanced) { setType('MARKET'); setPrice(''); } }, [allowAdvanced]);
   const [busy, setBusy] = useState<Side | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const [key, setKey] = useState(newKey);
   useEffect(() => { setKey(newKey()); }, [type, qty, price]);
   const session = i && r ? r.sessions.find((s) => s.exchange === i.exchange) : undefined;
@@ -60,11 +61,11 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
   const priceErr = type === 'MARKET' ? null : !/^\d+(\.\d{1,2})?$/.test(price) ? 'Enter a price' : null;
 
   const place = async (side: Side) => {
-    if (!i || qtyErr || priceErr || closed) return;
+    if (!i || qtyErr || priceErr || closed || busy || placedOrder) return;
     setBusy(side); setErr(null); tap();
     try {
-      const d = await gql<{ placeOrder: { status: string; fillPrice?: string; rejectReason?: string } }>(
-        `mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ status fillPrice rejectReason } }`,
+      const d = await gql<{ placeOrder: PlacedOrder & { fillPrice?: string; rejectReason?: string } }>(
+        `mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id instrumentId type side quantity limitPrice triggerPrice triggeredAt status fillPrice rejectReason } }`,
         { i: { instrumentId: i.id, side, type, quantity: n, limitPrice: type === 'LIMIT' ? price : undefined, triggerPrice: type === 'STOP_LOSS' ? price : undefined, idempotencyKey: key } },
       );
       const o = d.placeOrder;
@@ -72,14 +73,15 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
       if (o.status === 'REJECTED') { tradeFeedback('reject'); setErr(o.rejectReason ?? 'Rejected'); return; }
       tradeFeedback(o.status === 'FILLED' ? 'fill' : 'placed');
       toast(o.status === 'FILLED' ? `${side === 'BUY' ? 'Bought' : 'Sold'} ${n} lot${n > 1 ? 's' : ''} at ₹${inr(o.fillPrice)}` : `${side === 'BUY' ? 'Buy' : 'Sell'} order placed`);
-      onClose();
+      if (o.status === 'OPEN') setPlacedOrder({ ...o, instrument: i });
+      else onClose();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
   };
 
   const box = (side: Side) => {
     const v = side === 'BUY' ? q?.ask : q?.bid;
     return (
-      <Pressable onPress={() => void place(side)} disabled={!!busy || !i} accessibilityRole="button" accessibilityLabel={`${side === 'BUY' ? 'Buy' : 'Sell'} at ${v ?? ''}`} style={{ alignItems: 'center', gap: 2 }}>
+      <Pressable onPress={() => void place(side)} disabled={!!busy || !i || !!placedOrder} accessibilityRole="button" accessibilityLabel={`${side === 'BUY' ? 'Buy' : 'Sell'} at ${v ?? ''}`} style={{ alignItems: 'center', gap: 2 }}>
         <PriceBox high={q?.high} low={q?.low} value={v} bg={side === 'BUY' ? t.posSoft : t.negSoft} border={side === 'BUY' ? t.posText + '59' : t.negText + '59'} style={{ borderRadius: R.md, overflow: 'hidden', minWidth: 92, paddingVertical: 6, paddingHorizontal: 8, alignItems: 'center' }}>
           {(blink) => <T v="num" c={side === 'BUY' ? 'pos' : 'neg'} style={blink ? { color: '#fff' } : undefined}>{inr(v)}</T>}
         </PriceBox>
@@ -122,10 +124,10 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
         ['C/F margin', preview ? `₹${inr(preview.carryForwardMargin)}` : '—'],
       ]} />
       {(closed || err || estimate.error) && <Notice tone={closed ? 'warn' : 'err'}>{closed ? session?.message ?? 'Market is closed as per timing rules.' : err ?? estimate.error}</Notice>}
-      <Row>
-        <View style={{ flex: 1 }}><Button block size="lg" kind="sell" title="SELL" busy={busy === 'SELL'} disabled={closed || !i || !q || !!qtyErr || !!priceErr || !!busy} onPress={() => void place('SELL')} /></View>
-        <View style={{ flex: 1 }}><Button block size="lg" kind="buy" title="BUY" busy={busy === 'BUY'} disabled={closed || !i || !q || !!qtyErr || !!priceErr || !!busy} onPress={() => void place('BUY')} /></View>
-      </Row>
+      {placedOrder ? <PlacedOrderActions key={placedOrder.id} order={placedOrder} onDismiss={() => { setPlacedOrder(null); setPrice(''); }} /> : <Row>
+        <View style={{ flex: 1 }}><Button block size="lg" kind="sell" title="SELL" busy={busy === 'SELL'} disabled={closed || !i || !q || !!qtyErr || !!priceErr || !!busy || !!placedOrder} onPress={() => void place('SELL')} /></View>
+        <View style={{ flex: 1 }}><Button block size="lg" kind="buy" title="BUY" busy={busy === 'BUY'} disabled={closed || !i || !q || !!qtyErr || !!priceErr || !!busy || !!placedOrder} onPress={() => void place('BUY')} /></View>
+      </Row>}
 
       <Row gap={S[2]}>
         <View style={{ flex: 1 }}><Button block size="sm" icon="trend" title="Chart" onPress={() => go(`/instrument/${instrumentId}?view=chart`)} /></View>

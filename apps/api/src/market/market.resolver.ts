@@ -83,6 +83,7 @@ export class MarketResolver {
         segment: instruments.segment,
         symbol: instruments.symbol,
         lotClass: instruments.lotClass,
+        priceSourceId: instruments.priceSourceId,
       })
       .from(instruments)
       .where(and(eq(instruments.active, true), sql`(${instruments.expiry} IS NULL OR (${instruments.expiry} AT TIME ZONE 'Asia/Kolkata')::date >= (now() AT TIME ZONE 'Asia/Kolkata')::date)`))
@@ -135,14 +136,22 @@ export class MarketResolver {
     const cls = category !== 'MCX' && (lotClass === 'MINI' || lotClass === 'MEGA') ? eq(instruments.lotClass, lotClass) : undefined;
     // Only contracts that can still be traded: no expiry (stocks, indices) or expiring today or later (IST).
     const notExpired = sql`(${instruments.expiry} IS NULL OR (${instruments.expiry} AT TIME ZONE 'Asia/Kolkata')::date >= (now() AT TIME ZONE 'Asia/Kolkata')::date)`;
-    const rows = await this.dbs.db
+    const search = query.trim() ? or(ilike(instruments.symbol, s), ilike(instruments.name, s)) : undefined;
+    const read = (scope: typeof cat, max: number) => this.dbs.db
       .select()
       .from(instruments)
-      .where(and(eq(instruments.active, true), notExpired, query.trim() ? or(ilike(instruments.symbol, s), ilike(instruments.name, s)) : undefined, cat, cls))
+      .where(and(eq(instruments.active, true), notExpired, search, scope, cls))
       .orderBy(asc(sql`coalesce(${instruments.expiry}, '9999-12-31')`), asc(instruments.symbol))
-      .limit(category === 'MCX' ? 5000 : clampLimit(limit, 50, 500));
-    // MCX: only the 7 listed commodities, one contract each (per lot class), nearest expiry.
-    const list = category === 'MCX' ? uniqueMcx(rows, lotClass) : rows;
+      .limit(max);
+    const max = clampLimit(limit, 50, 500);
+    // All and MCX must expose the same contracts: no Guinea/Petal/Ten or duplicate native Minis.
+    // Read MCX separately so unlisted variants cannot consume the result limit.
+    const [rows, mcx] = !category
+      ? await Promise.all([read(not(eq(instruments.exchange, 'MCX')), max), read(eq(instruments.exchange, 'MCX'), 5000)])
+      : [await read(cat, category === 'MCX' ? 5000 : max), []];
+    const list = category === 'MCX' ? uniqueMcx(rows, lotClass).slice(0, max)
+      : !category ? [...rows, ...uniqueMcx(mcx, lotClass)].sort((a, b) =>
+        (a.expiry?.getTime() ?? Infinity) - (b.expiry?.getTime() ?? Infinity) || a.symbol.localeCompare(b.symbol)).slice(0, max) : rows;
     return list.map((r) => toInstrument(r, this.market.quote(r.id)));
   }
 

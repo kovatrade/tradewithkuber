@@ -2,6 +2,7 @@
 import { isPlatformAdmin } from '../lib/roles';
 import { quoteMove } from '@/lib/quote-flash';
 import { markPosition, positionPnlTotal, type MarkablePosition } from '@/lib/position-mark';
+import { createQuoteCache } from '@/lib/quote-cache';
 import { useSoleAdmin } from '@/lib/sole-admin';
 import { useAuth } from '@/lib/auth';
 import Link from 'next/link';
@@ -83,52 +84,28 @@ export const QUOTE_FIELDS = 'instrumentId ltp bid ask high low change changePct 
  * stops while the tab is hidden or after a 429, so a page with hundreds of rows (Add script) can't use up
  * the user's request budget.
  */
+const liveQuoteCache = createQuoteCache<Quote>();
 export function useLiveQuotes(ids: string[]) {
-  const [quotes, setQuotes] = useState<Record<string, Quote>>({});
-  const key = ids.slice().sort().join(',');
+  const [quotes, setQuotes] = useState(liveQuoteCache.current);
+  const key = [...new Set(ids)].sort().join(',');
   useEffect(() => {
     if (!key) return;
     const list = key.split(',').slice(0, 1000);
     let stopped = false;
     let fetching = false;
-    const streamRevisions = new Map<string, number>();
-
-    const merge = (rows: Quote[], snapshotRevisions?: Map<string, number>) => {
-      if (stopped || !rows || !rows.length) return;
-      setQuotes((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const x of rows) {
-          if (snapshotRevisions && (streamRevisions.get(x.instrumentId) ?? 0) !== (snapshotRevisions.get(x.instrumentId) ?? 0)) continue;
-          const cur = prev[x.instrumentId];
-          if (cur?.ts && x.ts && Date.parse(x.ts) < Date.parse(cur.ts)) continue;
-          if (
-            !cur ||
-            cur.ltp !== x.ltp ||
-            cur.bid !== x.bid ||
-            cur.ask !== x.ask ||
-            cur.high !== x.high ||
-            cur.low !== x.low ||
-            cur.change !== x.change ||
-            cur.changePct !== x.changePct || cur.ts !== x.ts || cur.source !== x.source ||
-            cur.open !== x.open || cur.close !== x.close || cur.volume !== x.volume || cur.avgPrice !== x.avgPrice ||
-            cur.lowerCircuit !== x.lowerCircuit || cur.upperCircuit !== x.upperCircuit || JSON.stringify(cur.depth) !== JSON.stringify(x.depth)
-          ) {
-            next[x.instrumentId] = x;
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    };
+    const watched = new Set(list);
+    setQuotes(liveQuoteCache.current());
+    const unwatch = liveQuoteCache.subscribe(changed => {
+      if (changed.some(id => watched.has(id))) setQuotes(liveQuoteCache.current());
+    });
 
     const fetchAll = () => {
       if (stopped || fetching) return;
       fetching = true;
-      const revisions = new Map(streamRevisions);
+      const revisions = liveQuoteCache.capture(list);
       gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${QUOTE_FIELDS} } }`, { i: list })
         .then((d) => {
-          if (d?.quotes) merge(d.quotes, revisions);
+          if (!stopped && d?.quotes) liveQuoteCache.merge(d.quotes, revisions);
         })
         .catch(() => undefined).finally(() => { fetching = false; });
     };
@@ -142,16 +119,14 @@ export function useLiveQuotes(ids: string[]) {
         `subscription($i:[ID!]!){ quotesUpdated(instrumentIds:$i){ ${QUOTE_FIELDS} } }`,
         { i: chunk },
         (d) => {
-          if (d?.quotesUpdated?.length) {
-            for (const quote of d.quotesUpdated) streamRevisions.set(quote.instrumentId, (streamRevisions.get(quote.instrumentId) ?? 0) + 1);
-            merge(d.quotesUpdated);
-          }
+          if (!stopped && d?.quotesUpdated?.length) liveQuoteCache.merge(d.quotesUpdated);
         }
       )
     );
     return () => {
       stopped = true;
       clearInterval(interval);
+      unwatch();
       for (const unsub of unsubs) {
         try { unsub(); } catch {}
       }

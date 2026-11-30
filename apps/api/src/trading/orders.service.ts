@@ -603,7 +603,7 @@ export class OrdersService implements OnModuleInit {
 
   // ------------------------------------------------------------------ reads (scoped)
 
-  async listOrders(actor: Actor, userId: string, opts: { status?: OrderRow['status'][]; limit: number; before?: Date }, ip?: string) {
+  async listOrders(actor: Actor, userId: string, opts: { orderId?: string; status?: OrderRow['status'][]; limit: number; before?: Date }, ip?: string) {
     await this.policy.assertCanAccessUser(actor, userId, ip);
     return this.dbs.db
       .select()
@@ -611,6 +611,7 @@ export class OrdersService implements OnModuleInit {
       .where(
         and(
           eq(orders.userId, userId),
+          opts.orderId ? eq(orders.id, opts.orderId) : undefined,
           opts.status?.length ? inArray(orders.status, opts.status) : undefined,
           opts.before ? lt(orders.createdAt, opts.before) : undefined,
           afterWipeFor(actor, orders.createdAt, orders.userId),

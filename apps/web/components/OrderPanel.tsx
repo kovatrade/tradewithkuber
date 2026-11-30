@@ -6,6 +6,7 @@ import { Chips, Confirm, Dialog, ErrorState, SkeletonRows, useToast } from '@/co
 import { gql, newKey, pollingPaused } from '@/lib/api';
 import { inr, scriptTitle } from '@/lib/format';
 import { ScriptName } from '@/components/ScriptName';
+import { PlacedOrderActions, type PlacedOrder } from '@/components/ModifyOrder';
 import { useMutation, useQuery } from '@/lib/hooks';
 import { playTone, usePrefs } from '@/lib/prefs';
 
@@ -39,8 +40,9 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
   useEffect(() => { if (!allowAdvanced) { setType('MARKET'); setPrice(''); } }, [allowAdvanced]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const [idem, setIdem] = useState(newKey);
-  const place = useMutation(`mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id status fillPrice rejectReason } }`);
+  const place = useMutation(`mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id instrumentId type side quantity limitPrice triggerPrice triggeredAt status fillPrice rejectReason } }`);
 
   const r = rules.data?.tradingRules;
   const session = r?.sessions.find((x) => x.exchange === i.exchange);
@@ -77,6 +79,7 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
 
 
   const handleTradeClick = () => {
+    if (placedOrder) return;
     if (closed) {
       toast(session?.message ?? 'Market is closed as per timing rules.');
       return;
@@ -86,9 +89,11 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
   };
 
   const submit = async () => {
+    if (placedOrder || place.pending) return;
     const res = await place.run({ i: { instrumentId: i.id, side, type, quantity: n, limitPrice: type === 'LIMIT' ? price : undefined, triggerPrice: isTrig(type) ? price : undefined, idempotencyKey: idem } });
     if (!res) return;
     const o = res.placeOrder;
+    if (o.status === 'OPEN') setPlacedOrder({ ...o, instrument: i });
     setConfirm(false);
     setIdem(newKey()); // a retry of this order reuses the old key; the next order gets a new one
     void sum.refetch();
@@ -177,9 +182,9 @@ export function OrderPanel({ allowAdvanced, instrument: i, q, initialSide, initi
         <div className="kv"><span className="k">Intraday margin</span><span className="num w6">{preview ? `₹${inr(preview.intradayMargin)}` : '—'}</span></div>
         <div className="kv"><span className="k">C/F margin</span><span className="num">{preview ? `₹${inr(preview.carryForwardMargin)}` : '—'}</span></div>
 
-        <button className={`btn btn-lg btn-block ${side === 'BUY' ? 'btn-buy' : 'btn-sell'}`} disabled={!!closed || !valid || !preview} onClick={handleTradeClick}>
+        {placedOrder ? <PlacedOrderActions key={placedOrder.id} order={placedOrder} onDismiss={() => { setPlacedOrder(null); setPrice(''); }} /> : <button className={`btn btn-lg btn-block ${side === 'BUY' ? 'btn-buy' : 'btn-sell'}`} disabled={!!closed || !valid || !preview} onClick={handleTradeClick}>
           {side === 'BUY' ? 'Buy' : 'Sell'}{valid && preview ? ` ${n} @ ${type === 'MARKET' ? inr(side === 'BUY' ? q?.ask : q?.bid) : inr(price)}` : ''}
-        </button>
+        </button>}
         {demo && <p className="t3" style={{ textAlign: 'center' }}>Simulated order. Never sent to an exchange.</p>}
       </div>
       {confirm && preview && (

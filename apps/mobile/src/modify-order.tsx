@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { gql } from './api';
+import { gql, subscribe } from './api';
+import { useActive } from './active';
 import { scriptTitle } from './names';
 import { useLiveQuotes } from './screens';
 import { ScriptName } from './script-name';
 import { inr } from './theme';
-import { Button, Field, LotStepper, Notice, Row, Sheet, Spread, T, toast } from './ui';
+import { Button, Field, LotStepper, Notice, Row, Sheet, Spread, T, toast, useQuery } from './ui';
 
 export interface PendingOrder {
   id: string; type: string; side: string; quantity: number; limitPrice?: string | null; triggerPrice?: string | null;
@@ -14,6 +15,33 @@ export interface PendingOrder {
 }
 
 const KIND: Record<string, string> = { LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
+
+export type PlacedOrder = PendingOrder & { status: string };
+/** The receipt for this submission only; all waiting orders remain in Orders. */
+export function PlacedOrderActions({ order, onDismiss }: { order: PlacedOrder; onDismiss: () => void }) {
+  const [modify, setModify] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const active = useActive();
+  const result = useQuery<{ orders: PlacedOrder[] }>(`query($id:ID!){orders(orderId:$id,limit:1){id instrumentId type side quantity limitPrice triggerPrice triggeredAt status instrument{symbol name expiry exchange}}}`, { id: order.id }, 3000, finished);
+  const current = result.data?.orders.find(o => o.id === order.id) ?? order;
+  const available = !result.data || result.data.orders.some(o => o.id === order.id);
+  const waiting = !finished && available && current.status === 'OPEN';
+  useEffect(() => {
+    if (!waiting) { setModify(false); setFinished(true); }
+  }, [waiting]);
+  useEffect(() => !active || finished ? undefined : subscribe<{ orderUpdated: { id: string } }>(`subscription{orderUpdated{id}}`, {}, d => {
+    if (d.orderUpdated.id === order.id) void result.refetch();
+  }), [active, finished, order.id, result.refetch]);
+  return <View style={{ gap: 8 }}>
+    <Notice tone={waiting ? 'warn' : 'info'}>{!available ? 'Check Orders for the latest status.' : waiting ? `${current.side === 'BUY' ? 'Buy' : 'Sell'} ${current.quantity} lot${current.quantity === 1 ? '' : 's'} · ${KIND[current.type]} pending at ₹${inr(current.limitPrice ?? current.triggerPrice)}` : current.status === 'FILLED' ? 'Order executed. You can view the fill in Orders.' : 'Order is no longer pending.'}</Notice>
+    {result.error && <Notice tone="err">Unable to refresh order status. Open Orders to check it.</Notice>}
+    <Row style={{ flexWrap: 'wrap' }}>
+      {waiting && <Button title="Modify order" kind="primary" disabled={!!result.error} onPress={() => setModify(true)} />}
+      <Button title="New order" onPress={onDismiss} />
+    </Row>
+    {modify && <ModifyOrderSheet key={current.id} o={current} onClose={() => setModify(false)} onDone={() => { setModify(false); void result.refetch(); }} />}
+  </View>;
+}
 
 /**
  * Change a pending limit / stop-loss / take-profit order before it fills: move its price (and lots) to suit the

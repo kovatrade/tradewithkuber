@@ -10,6 +10,7 @@ import Svg, { Path } from 'react-native-svg';
 import { API_URL, gql, newKey, subscribe } from './api';
 import { useActive } from './active';
 import { markPosition, positionPnlTotal, type MarkablePosition } from './position-mark';
+import { createQuoteCache } from './quote-cache';
 import { NUM_SCALE, tradeFeedback, usePrefs, usePrivate } from './prefs';
 import { useSplashActive } from './splash';
 import { CONSENT_FIELDS, deviceLabel, LOGIN_FIELDS, LOGIN_LABEL, stamp, type ConsentRecord, type LoginEvent } from './activity';
@@ -88,43 +89,39 @@ const marketText = (i: Inst) => (i.category === 'FOREX' ? 'Forex' : i.exchange) 
  * Live quotes by instrument id. Streams only while the screen is in use; on return it re-reads a snapshot.
  * Quotes that didn't change keep their object identity, so memoised rows skip re-rendering.
  */
+const liveQuoteCache = createQuoteCache<Quote>();
 export function useLiveQuotes(ids: string[], details = false) {
-  const [q, setQ] = useState<Record<string, Quote>>({});
-  const key = ids.slice().sort().join(',');
+  const [q, setQ] = useState(liveQuoteCache.current);
+  const key = [...new Set(ids)].sort().join(',');
   const fields = details ? `${QF} lowerCircuit upperCircuit depth { levels { bidQty bidPrice askPrice askQty } totalBidQty totalAskQty }` : QF;
   const active = useActive();
   useEffect(() => {
     if (!key || !active) return;
-    const list = key.split(',');
+    const list = key.split(',').slice(0, 1000);
     let stopped = false;
-    const streamRevisions = new Map<string, number>();
-    const merge = (rows: Quote[], snapshotRevisions?: Map<string, number>) => { if (stopped) return; setQ((s) => {
-      let changed = false;
-      const next = { ...s };
-      for (const x of rows) {
-        if (snapshotRevisions && (streamRevisions.get(x.instrumentId) ?? 0) !== (snapshotRevisions.get(x.instrumentId) ?? 0)) continue;
-        const cur = s[x.instrumentId];
-        if (cur?.ts && x.ts && Date.parse(x.ts) < Date.parse(cur.ts)) continue;
-        if (!cur || JSON.stringify(cur) !== JSON.stringify(x)) { next[x.instrumentId] = x; changed = true; }
-      }
-      return changed ? next : s;
-    }); };
+    const watched = new Set(list);
+    setQ(liveQuoteCache.current());
+    const unwatch = liveQuoteCache.subscribe(changed => {
+      if (changed.some(id => watched.has(id))) setQ(liveQuoteCache.current());
+    });
     let fetching = false;
     const snapshot = async () => {
       if (fetching || stopped) return;
       fetching = true;
-      const revisions = new Map(streamRevisions);
-      try { const d = await gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${fields} } }`, { i: list }); merge(d.quotes, revisions); }
+      const revisions = liveQuoteCache.capture(list);
+      try {
+        const d = await gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${fields} } }`, { i: list });
+        if (!stopped) liveQuoteCache.merge(d.quotes, revisions);
+      }
       catch { /* Keep the last good quote until the stream or heartbeat recovers. */ }
       finally { fetching = false; }
     };
     void snapshot();
     const timer = setInterval(() => { void snapshot(); }, list.length > 50 ? 6000 : 3000);
     const unsubscribe = subscribe<{ quotesUpdated: Quote[] }>(`subscription($i:[ID!]!){ quotesUpdated(instrumentIds:$i){ ${fields} } }`, { i: list }, (d) => {
-      for (const quote of d.quotesUpdated) streamRevisions.set(quote.instrumentId, (streamRevisions.get(quote.instrumentId) ?? 0) + 1);
-      merge(d.quotesUpdated);
+      if (!stopped) liveQuoteCache.merge(d.quotesUpdated);
     });
-    return () => { stopped = true; clearInterval(timer); unsubscribe(); };
+    return () => { stopped = true; clearInterval(timer); unsubscribe(); unwatch(); };
   }, [key, active, fields]);
   return q;
 }

@@ -458,6 +458,8 @@ describe('paper trading', () => {
     // SILVER100 is a different, smaller contract that expires sooner: it must not stand in for SILVER (30 kg).
     await pg.query(`INSERT INTO instruments (symbol, name, exchange, segment, expiry, lot_size, lot_class, ref_price_minor)
       VALUES ('SILVER100-20Nov2026-FUT', 'SILVER100 NOV FUT', 'MCX', 'FUT', '2026-11-20T18:00:00Z', 1, 'MEGA', 14830000)`);
+    const goldVariants = ['GOLDGUINEA', 'GOLDPETAL', 'GOLDTEN'].map(base => `${base}-SCOPE-FUT`);
+    for (const symbol of goldVariants) await pg.query(`INSERT INTO instruments(symbol,name,exchange,segment,expiry,lot_size,lot_class,ref_price_minor) VALUES($1,$1,'MCX','FUT',$2,1,'MINI',100000)`, [symbol, CONTRACT_EXPIRY]);
     try {
       const mega = (await gql(Q, { l: 'MEGA' }, { token: t.accessToken })).data.searchInstruments.map((i: { symbol: string }) => i.symbol);
       expect(mega).toContain('GOLD26NOVFUT');
@@ -468,7 +470,16 @@ describe('paper trading', () => {
       const mini = (await gql(Q, { l: 'MINI' }, { token: t.accessToken })).data.searchInstruments.map((i: { symbol: string }) => i.symbol);
       expect(mini).toContain(`GOLDM-${CONTRACT_LABEL}-LNK`);
       expect(mini).not.toContain('GOLD26NOVFUT');
+      const allGold = await gql(`{searchInstruments(query:"GOL",limit:2){symbol}}`, {}, { token: t.accessToken });
+      expect(allGold.errors).toBeUndefined();
+      expect(allGold.data.searchInstruments.map((i: { symbol: string }) => i.symbol).sort()).toEqual(['GOLD26NOVFUT', `GOLDM-${CONTRACT_LABEL}-LNK`].sort());
+      const allGoldUncapped = await gql(`{searchInstruments(query:"GOL",limit:100){symbol}}`, {}, { token: t.accessToken });
+      expect(allGoldUncapped.data.searchInstruments).toHaveLength(2);
+      const allMcx = (await gql(`{searchInstruments(query:"",category:"MCX",limit:100){id}}`, {}, { token: t.accessToken })).data.searchInstruments;
+      const counts = (await gql(`{instrumentCategoryCounts{category count}}`, {}, { token: t.accessToken })).data.instrumentCategoryCounts;
+      expect(counts.find((c: { category: string }) => c.category === 'MCX').count).toBe(allMcx.length);
     } finally {
+      await pg.query(`DELETE FROM instruments WHERE symbol = ANY($1::text[])`, [goldVariants]);
       await pg.query(`UPDATE instruments SET lot_class = 'MEGA' WHERE symbol = 'GOLD26NOVFUT'`);
       await pg.query(`DELETE FROM instruments WHERE symbol IN ('GOLD-05Feb2027-FUT', 'SILVER100-20Nov2026-FUT')`);
     }
@@ -481,6 +492,13 @@ describe('paper trading', () => {
     expect(a.data.placeOrder.status).toBe('FILLED');
     const same = await gql(PLACE, { i: { instrumentId, side: 'BUY', type: 'MARKET', quantity: 2, idempotencyKey: key } }, { token: t.accessToken });
     expect(same.data.placeOrder.id).toBe(a.data.placeOrder.id);
+    const ONE = `query($id:ID!){orders(orderId:$id,limit:1){id}}`;
+    const own = await gql(ONE, { id: a.data.placeOrder.id }, { token: t.accessToken });
+    expect(own.errors).toBeUndefined();
+    expect(own.data.orders).toEqual([{ id: a.data.placeOrder.id }]);
+    const other = await login('trader.three');
+    expect((await gql(ONE, { id: a.data.placeOrder.id }, { token: other.accessToken })).data.orders).toEqual([]);
+    expect(code(await gql(ONE, { id: 'invalid' }, { token: t.accessToken }))).toBe('BAD_USER_INPUT');
     const changed = await gql(PLACE, { i: { instrumentId, side: 'BUY', type: 'MARKET', quantity: 5, idempotencyKey: key } }, { token: t.accessToken });
     expect(code(changed)).toBe('CONFLICT');
     // flatten

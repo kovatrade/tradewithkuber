@@ -1,7 +1,7 @@
 import { priceMultiplier } from './instrument-meta';
 import { isPlatformAdmin } from '../common/roles';
 import { accountText } from '../common/account-text';
-import { IsEnum, IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsUUID, Matches, Max, Min, isUUID } from 'class-validator';
 import { and, eq, gte, sql } from 'drizzle-orm';
 import { journalEntries, ledgerAccounts, ledgerPostings, orders } from '../db/schema';
 import { tradingWeekStart } from '../common/trading-week';
@@ -177,8 +177,10 @@ export class TradingResolver {
     @Args('status', { type: () => [OrderStatusGql], nullable: true }) status?: OrderStatusGql[],
     @Args('limit', { type: () => Int, nullable: true }) limit?: number,
     @Args('before', { nullable: true }) before?: Date,
+    @Args('orderId', { type: () => ID, nullable: true }) orderId?: string,
   ) {
-    const rows = await this.orderSvc.listOrders(a, userId ?? a.userId, { status: status as any, limit: clampLimit(limit), before }, c.ip);
+    if (orderId && !isUUID(orderId)) throw badInput('Invalid order ID.');
+    const rows = await this.orderSvc.listOrders(a, userId ?? a.userId, { orderId, status: status as any, limit: clampLimit(limit), before }, c.ip);
     return this.withDeals(rows.map(toOrder), userId ?? a.userId);
   }
 

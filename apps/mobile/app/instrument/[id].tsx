@@ -10,6 +10,7 @@ import { useLiveQuotes, type Quote } from '@/screens';
 import { inr, ohlcTone, R, S, shortSymbol, useTheme } from '@/theme';
 import { scriptTitle } from '@/names';
 import { ScriptName } from '@/script-name';
+import { PlacedOrderActions, type PlacedOrder } from '@/modify-order';
 import { Badge, Button, Change, Chips, Divider, Field, Lines, LotStepper, Mark, Notice, Row, Screen, Section, Sheet, Spread, T, toast, useQuery } from '@/ui';
 
 type Side = 'BUY' | 'SELL';
@@ -218,6 +219,7 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
   useEffect(() => { if (!allowAdvanced) { setType('MARKET'); setPrice(''); } }, [allowAdvanced]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [review, setReview] = useState(false);
+  const [placedOrder, setPlacedOrder] = useState<PlacedOrder | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [key, setKey] = useState(newKey);
@@ -239,19 +241,21 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
     return () => clearTimeout(h);
   }, [i.id, side, n, type, price, valid]);
   const place = async () => {
+    if (busy || placedOrder) return;
     if (session && !session.isOpen) {
       Alert.alert('Market Closed', session.message || `Trading is closed for ${i.exchange}.`);
       return;
     }
     setBusy(true); setErr(null);
     try {
-      const d = await gql(`mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ status fillPrice rejectReason } }`, { i: { instrumentId: i.id, side, type, quantity: n, limitPrice: type === 'LIMIT' ? price : undefined, triggerPrice: isTrig(type) ? price : undefined, idempotencyKey: key } });
+      const d = await gql<{ placeOrder: PlacedOrder & { fillPrice?: string; rejectReason?: string } }>(`mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id instrumentId type side quantity limitPrice triggerPrice triggeredAt status fillPrice rejectReason } }`, { i: { instrumentId: i.id, side, type, quantity: n, limitPrice: type === 'LIMIT' ? price : undefined, triggerPrice: isTrig(type) ? price : undefined, idempotencyKey: key } });
       const o = d.placeOrder;
       setKey(newKey());
       if (o.status === 'REJECTED') { tradeFeedback('reject'); setErr(`Rejected: ${o.rejectReason}`); setReview(false); return; }
       tradeFeedback(o.status === 'FILLED' ? 'fill' : 'placed');
       toast(o.status === 'FILLED' ? `${side === 'BUY' ? 'Bought' : 'Sold'} ${n} at ₹${inr(o.fillPrice)}` : isTrig(type) ? `${TYPE_LABEL[type]} set at ₹${inr(price)}` : 'Limit order placed');
-      onClose();
+      if (o.status === 'OPEN') { setPlacedOrder({ ...o, instrument: i }); setReview(false); }
+      else onClose();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
   const ref = type === 'LIMIT' ? Number(side === 'BUY' ? q?.ask : q?.bid) : ltp;
@@ -259,7 +263,7 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
   const steps = type === 'LIMIT' ? [10, 25, 50] : [1, 2, 5];
   return (
     <Sheet visible title={review ? `Confirm ${side === 'BUY' ? 'buy' : 'sell'}` : scriptTitle(i)} sub={review ? 'Review your order' : `${side === 'BUY' ? 'Ask' : 'Bid'} ₹${inr(side === 'BUY' ? q?.ask : q?.bid)} · LTP ₹${inr(q?.ltp)}`} onClose={onClose}>
-      {!review ? (
+      {placedOrder ? <PlacedOrderActions key={placedOrder.id} order={placedOrder} onDismiss={() => { setPlacedOrder(null); setPrice(''); }} /> : !review ? (
         <>
           <View style={{ flexDirection: 'row', backgroundColor: t.bg2, borderRadius: R.md, padding: 4 }} accessibilityRole="tablist">
             {(['BUY', 'SELL'] as const).map((s) => (

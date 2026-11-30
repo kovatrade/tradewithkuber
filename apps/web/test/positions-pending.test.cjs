@@ -14,6 +14,7 @@ function screen(data, canTrade = true) {
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: marks, exports: marks.exports });
   const component = ({ children }) => React.createElement('div', null, children);
   const mocks = {
+    '@/lib/quote-cache': { createQuoteCache: () => ({ current: () => ({}) }) },
     '@/lib/hooks': { useQuery: () => ({ data, loading: false, refetch: async () => {} }) },
     '@/lib/position-mark': marks.exports,
     '@/lib/format': { inr: v => String(v ?? '0'), tone: () => 'flat' },
