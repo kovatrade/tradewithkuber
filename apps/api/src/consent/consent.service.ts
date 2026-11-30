@@ -111,7 +111,7 @@ export class ConsentService {
       f.beforeSeq ? lt(auditEvents.seq, f.beforeSeq) : undefined,
     ];
     return this.dbs.db
-      .select({ e: auditEvents, username: users.username, role: sql<string | null>`${users.role}::text` })
+      .select({ e: auditEvents, username: users.username, isDemo: users.isDemo, role: sql<string | null>`${users.role}::text` })
       .from(auditEvents)
       .leftJoin(users, eq(users.id, auditEvents.actorId))
       .where(and(...where))

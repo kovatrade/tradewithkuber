@@ -14,7 +14,7 @@
     "graphql": "^16.14.2",
     "graphql-ws": "6.4.1",
     "lightweight-charts": "5.2.1",
-    "next": "15.5.28",
+    "next": "15.5.29",
     "qrcode": "1.5.4",
     "react": "19.1.10",
     "react-dom": "19.1.10"

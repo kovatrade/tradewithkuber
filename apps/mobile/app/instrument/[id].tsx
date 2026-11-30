@@ -6,7 +6,7 @@ import { Alert, Pressable, View } from 'react-native';
 import { tradeFeedback, usePrefs, usePrivate } from '@/prefs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { gql, newKey } from '@/api';
-import { useLiveQuotes } from '@/screens';
+import { useLiveQuotes, type Quote } from '@/screens';
 import { inr, ohlcTone, R, S, shortSymbol, useTheme } from '@/theme';
 import { scriptTitle } from '@/names';
 import { ScriptName } from '@/script-name';
@@ -22,7 +22,7 @@ export default function StockScreen() {
   const insets = useSafeAreaInsets();
   const { id, side: s0, qty: q0, view, from } = useLocalSearchParams<{ id: string; side?: string; qty?: string; view?: string; from?: string }>();
   const inst = useQuery<{ instrument: I }>(`query($id:ID!){ instrument(id:$id){ id symbol name exchange segment expiry lotSize tickSize lotClass lotLabel category } }`, { id });
-  const q = useLiveQuotes([id])[id];
+  const q = useLiveQuotes([id], true)[id];
   const { prefs } = usePrefs();
   const [tab, setTab] = useState<'Chart' | 'Market Depth' | 'Market Details'>(view === 'chart' ? 'Chart' : view === 'details' ? 'Market Details' : 'Market Depth'); // the chart loads only when the Chart tab is tapped
   const [order, setOrder] = useState<Side | null>(s0 === 'BUY' || s0 === 'SELL' ? s0 : null);
@@ -31,10 +31,7 @@ export default function StockScreen() {
   const pos = hi > lo ? Math.min(100, Math.max(0, ((ltp - lo) / (hi - lo)) * 100)) : 50;
 
   // Only real data: when the feed has no order book / volume / circuits for this instrument, show "—".
-  const qx = q as (typeof q & { depth?: { levels: { bidQty: number; bidPrice: string; askPrice: string; askQty: number }[]; totalBidQty?: number; totalAskQty?: number }; open?: string; close?: string; volume?: string; avgPrice?: string; lowerCircuit?: string; upperCircuit?: string }) | undefined;
-  const extra = useQuery<{ quotes: { open?: string; close?: string; volume?: string; avgPrice?: string; lowerCircuit?: string; upperCircuit?: string; depth?: { levels: { bidQty: number; bidPrice: string; askPrice: string; askQty: number }[]; totalBidQty?: number; totalAskQty?: number } }[] }>(
-    `query($i:[ID!]!){ quotes(instrumentIds:$i){ open close volume avgPrice lowerCircuit upperCircuit depth { levels { bidQty bidPrice askPrice askQty } totalBidQty totalAskQty } } }`, { i: [id] }, 3000);
-  const xq = { ...(qx ?? {}), ...(extra.data?.quotes[0] ?? {}) };
+  const xq: Partial<Quote> = q ?? {};
   const depthLevels = xq.depth?.levels ?? [];
   const totalBidQty = xq.depth?.totalBidQty ?? depthLevels.reduce((acc, l) => acc + l.bidQty, 0);
   const totalAskQty = xq.depth?.totalAskQty ?? depthLevels.reduce((acc, l) => acc + l.askQty, 0);

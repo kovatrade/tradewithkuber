@@ -125,7 +125,7 @@ export default function Security() {
         </Dialog>
       )}
 
-      <LoginHistory />
+      {isPlatformAdmin(me.role) && <LoginHistory />}
       {me.role === 'TRADER' && <ConsentHistory title="Trading rules you accepted" />}
       <MyActivity />
       {revokeAll && <Confirm title="Sign out other devices?" sub="Everyone signed in as you, except on this device, will need to sign in again." lines={[['Devices', String((sessions.data?.mySessions.length ?? 1) - 1)]]} confirmLabel="Sign them out" tone="danger" onClose={() => setRevokeAll(false)}

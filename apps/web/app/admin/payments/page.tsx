@@ -1,6 +1,8 @@
 'use client';
 import { useSoleAdmin } from '@/lib/sole-admin';
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { AccountScopeFilter, scopeIsDemo, type AccountScope } from '@/components/account-scope';
 import { Icon } from '@/components/icons';
 import { PAYMENT_FIELDS, type Payment } from '@/components/trading';
 import { PaymentEvidenceDetails } from '@/components/payment-details';
@@ -12,6 +14,14 @@ import { useQuery } from '@/lib/hooks';
 
 type T = 'review' | 'all';
 export default function Transactions() {
+  return <Suspense fallback={<SkeletonRows />}><ScopedTransactions /></Suspense>;
+}
+function ScopedTransactions() {
+  const params = useSearchParams();
+  const [scope, setScope] = useState<AccountScope>(params.get('scope') === 'DEMO' ? 'DEMO' : params.get('scope') === 'ALL' ? 'ALL' : 'REAL');
+  return <TransactionsContent key={scope} scope={scope} onScopeChange={setScope} />;
+}
+function TransactionsContent({ scope, onScopeChange }: { scope: AccountScope; onScopeChange: (scope: AccountScope) => void }) {
   const { me } = useAuth();
   const sole = useSoleAdmin();
   const [tab, setTab] = useState<T>('review');
@@ -25,8 +35,8 @@ export default function Transactions() {
   const invalidDates = !!from && !!to && from > to;
   const filtersChanged = () => setPage(0);
   const { data, loading, error, refetch } = useQuery<{ paymentRequests: Payment[] }>(
-    `query($s:[PaymentStatus!],$ty:PaymentType,$q:String,$f:DateTime,$t:DateTime,$o:Int){ paymentRequests(status:$s,type:$ty,search:$q,from:$f,to:$t,offset:$o,limit:50){ ${PAYMENT_FIELDS} } }`,
-    { s: tab === 'review' ? ['REQUESTED'] : status ? [status] : undefined, ty: type || undefined, q: search || undefined, f: from ? new Date(`${from}T00:00:00+05:30`).toISOString() : undefined, t: to ? new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86_400_000).toISOString() : undefined, o: page * 50 }, { skip: invalidDates, pollMs: 10_000 });
+    `query($s:[PaymentStatus!],$ty:PaymentType,$q:String,$f:DateTime,$t:DateTime,$o:Int,$d:Boolean){ paymentRequests(status:$s,type:$ty,search:$q,from:$f,to:$t,offset:$o,isDemo:$d,limit:50){ ${PAYMENT_FIELDS} } }`,
+    { s: tab === 'review' ? ['REQUESTED'] : status ? [status] : undefined, ty: type || undefined, q: search || undefined, f: from ? new Date(`${from}T00:00:00+05:30`).toISOString() : undefined, t: to ? new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86_400_000).toISOString() : undefined, o: page * 50, d: scopeIsDemo(scope) }, { skip: invalidDates, pollMs: 10_000 });
   const [approve, setApprove] = useState<Payment | null>(null);
   const [reject, setReject] = useState<Payment | null>(null);
   const [note, setNote] = useState('');
@@ -43,6 +53,7 @@ export default function Transactions() {
   return (
     <>
       <PageHead title="Transactions" sub="Deposit and withdrawal requests. Approving posts to the ledger straight away, and you can’t approve a request you raised." />
+      <AccountScopeFilter value={scope} onChange={onScopeChange} />
       <Tabs label="Filter" value={tab} onChange={(v) => { setTab(v); setPage(0); }} items={[{ v: 'review', label: `In review${tab === 'review' && data ? ` (${rows.length})` : ''}` }, { v: 'all', label: 'All requests' }]} />
       <div className="transaction-filters">
         <div className="field"><label htmlFor="tx-search">Account or transaction ID</label><input id="tx-search" className="input" type="search" value={search} onChange={(e) => { setSearch(e.target.value); filtersChanged(); }} /></div>
@@ -62,7 +73,7 @@ export default function Transactions() {
               <thead><tr><th>Account</th><th>Type</th><th className="r">Amount</th><th>Status</th><th className="hide-sm">Requested</th><th className="r">Actions</th></tr></thead>
               <tbody>{rows.map((p) => (
                 <tr key={p.id} className="transaction-row" tabIndex={0} aria-label={`View ${p.type.toLowerCase()} for ${p.username}`} onClick={() => setSelected(p)} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelected(p); } }}>
-                  <td className="lead w6">{p.username}</td>
+                  <td className="lead w6">{p.username} <span className={`badge ${p.isDemo ? 'warn' : 'info'}`}>{p.isDemo ? 'Demo' : 'Real'}</span></td>
                   <td data-label="Type">{p.type === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'}</td>
                   <td className="r num w6" data-label="Amount">₹{inr(p.amount)}</td>
                   <td data-label="Status"><Status value={p.status} />{p.reviewNote && <span className="sub" style={{ display: 'block' }}>{p.reviewNote}</span>}</td>

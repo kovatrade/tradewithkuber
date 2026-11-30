@@ -18,11 +18,11 @@ export const USER_FIELDS = 'id username displayName role status mode isDemo brok
 export const pctLabel = (u: Pick<UserRow, 'role' | 'commissionPerMiniLot' | 'commissionPerMegaLot'>) => (u.role !== 'BROKER' ? '' : u.commissionPerMiniLot ? `₹${Number(u.commissionPerMiniLot).toLocaleString('en-IN')} / mini lot · ₹${Number(u.commissionPerMegaLot).toLocaleString('en-IN')} / mega` : '');
 export const ROLE_LABEL: Record<string, string> = { SUPER_ADMIN: 'Super Admin', DEVELOPER: 'Developer', BROKER: 'Broker', TRADER: 'Trader' };
 
-export function Person({ u, href }: { u: Pick<UserRow, 'displayName' | 'username'>; href?: string }) {
+export function Person({ u, href }: { u: Pick<UserRow, 'displayName' | 'username'> & { isDemo?: boolean }; href?: string }) {
   const body = (
     <span className="row" style={{ flexWrap: 'nowrap', gap: 10 }}>
       <span className="avatar" aria-hidden>{initials(u.displayName)}</span>
-      <span style={{ minWidth: 0 }}><span className="w6" style={{ display: 'block', whiteSpace: 'nowrap' }}>{u.displayName}</span><span className="t3">{u.username}</span></span>
+      <span style={{ minWidth: 0 }}><span className="w6" style={{ display: 'block', overflowWrap: 'anywhere' }}>{u.displayName}</span><span className="t3">{u.username}</span>{typeof u.isDemo === 'boolean' && <span className={`badge ${u.isDemo ? 'warn' : 'info'}`} style={{ marginLeft: 6 }}>{u.isDemo ? 'Demo' : 'Real'}</span>}</span>
     </span>
   );
   return href ? <Link href={href}>{body}</Link> : body;
@@ -189,12 +189,13 @@ export function AccountDetail({ id, back, actions }: { id: string; back: { href:
         <div className="row">
           {actions?.(t)}
           {!actions && <ReenableResetTrader user={t} onDone={u.refetch} />}
-          {t.role === 'TRADER' && t.status === 'ACTIVE' && <>
+          {t.role === 'TRADER' && t.status === 'ACTIVE' && !t.isDemo && <>
             <button className="btn" onClick={() => setPay('WITHDRAWAL')}>Request withdrawal</button>
             <button className="btn btn-primary" onClick={() => setPay('DEPOSIT')}>Request deposit</button>
           </>}
         </div>
       </div>
+      {t.role === 'TRADER' && <div className={`notice ${t.isDemo ? 'warn' : 'info'}`}>{t.isDemo ? 'Demo account — the balances and trades below are practice data.' : 'Registered trader — this view contains the account’s own balances and trades.'}</div>}
       {t.rejectionReason && <div className="notice err">Rejection reason: {t.rejectionReason}</div>}
       {t.role === 'TRADER' && t.status === 'PENDING' && <OpeningPaymentDetails userId={id} />}
       {t.role === 'TRADER' ? (

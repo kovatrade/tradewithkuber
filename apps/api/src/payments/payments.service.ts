@@ -221,7 +221,7 @@ export class PaymentsService {
   }
 
   /** Scoped listing: admin → all, broker → own traders, trader → self. */
-  async list(actor: Actor, opts: { status?: PaymentStatus[]; userId?: string; limit: number; offset?: number; type?: string; search?: string; from?: Date; to?: Date }) {
+  async list(actor: Actor, opts: { status?: PaymentStatus[]; userId?: string; limit: number; offset?: number; type?: string; search?: string; from?: Date; to?: Date; isDemo?: boolean | null }) {
     const where: (SQL | undefined)[] = [];
     if (opts.userId) {
       await this.policy.assertCanAccessUser(actor, opts.userId);
@@ -231,6 +231,7 @@ export class PaymentsService {
       where.push(inArray(paymentRequests.userId, this.dbs.db.select({ id: users.id }).from(users).where(eq(users.brokerId, actor.userId))));
     }
     if (opts.status?.length) where.push(inArray(paymentRequests.status, opts.status));
+    if (typeof opts.isDemo === 'boolean') where.push(inArray(paymentRequests.userId, this.dbs.db.select({ id: users.id }).from(users).where(eq(users.isDemo, opts.isDemo))));
     if (opts.type) where.push(eq(paymentRequests.type, opts.type as 'DEPOSIT' | 'WITHDRAWAL'));
     if (opts.from) where.push(gte(paymentRequests.createdAt, opts.from));
     if (opts.to) where.push(lt(paymentRequests.createdAt, opts.to));

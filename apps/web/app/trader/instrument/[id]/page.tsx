@@ -37,23 +37,15 @@ function StockPage() {
   if (!inst.data) return <SkeletonRows rows={6} />;
   const i = inst.data.instrument;
   const lo = Number(String(q?.low ?? 0).replace(/,/g, '')), hi = Number(String(q?.high ?? 0).replace(/,/g, '')), ltp = Number(String(q?.ltp ?? 0).replace(/,/g, ''));
-  const pos = hi > lo ? ((ltp - lo) / (hi - lo)) * 100 : 50;
-
-  const defaultDepth = [
-    { bidQty: 17, bidPrice: String(Number(q?.bid ?? 0) || 139200), askPrice: String(Number(q?.ask ?? 0) || 139239), askQty: 2 },
-    { bidQty: 1, bidPrice: String(((Number(q?.bid ?? 0) || 139200) - 20).toFixed(2)), askPrice: String(((Number(q?.ask ?? 0) || 139239) + 1).toFixed(2)), askQty: 1 },
-    { bidQty: 2, bidPrice: String(((Number(q?.bid ?? 0) || 139200) - 42).toFixed(2)), askPrice: String(((Number(q?.ask ?? 0) || 139239) + 2).toFixed(2)), askQty: 1 },
-    { bidQty: 2, bidPrice: String(((Number(q?.bid ?? 0) || 139200) - 44).toFixed(2)), askPrice: String(((Number(q?.ask ?? 0) || 139239) + 6).toFixed(2)), askQty: 1 },
-    { bidQty: 1, bidPrice: String(((Number(q?.bid ?? 0) || 139200) - 59).toFixed(2)), askPrice: String(((Number(q?.ask ?? 0) || 139239) + 7).toFixed(2)), askQty: 1 },
-  ];
-  const depthLevels = q?.depth?.levels?.length ? q.depth.levels : defaultDepth;
+  const pos = hi > lo ? Math.max(0, Math.min(100, ((ltp - lo) / (hi - lo)) * 100)) : 50;
+  const depthLevels = q?.depth?.levels ?? [];
   const totalBidQty = q?.depth?.totalBidQty ?? depthLevels.reduce((acc, l) => acc + l.bidQty, 0);
   const totalAskQty = q?.depth?.totalAskQty ?? depthLevels.reduce((acc, l) => acc + l.askQty, 0);
 
-  const openVal = q?.open ?? q?.close ?? q?.ltp;
-  const closeVal = q?.close ?? q?.ltp;
-  const highVal = q?.high ?? q?.ltp;
-  const lowVal = q?.low ?? q?.ltp;
+  const openVal = q?.open;
+  const closeVal = q?.close;
+  const highVal = q?.high;
+  const lowVal = q?.low;
 
   return (
     <div className={`cols${focus ? ' focus' : ''}`}>
@@ -116,7 +108,7 @@ function StockPage() {
                 <div className="metric"><div className="k">Best bid</div><div className="v num neg" style={{ fontSize: 18 }}>{curSign(i)}{inr(q?.bid)}</div></div>
                 <div className="metric"><div className="k">Best ask</div><div className="v num pos" style={{ fontSize: 18 }}>{curSign(i)}{inr(q?.ask)}</div></div>
                 <div className="metric"><div className="k">Spread</div><div className="v num" style={{ fontSize: 18 }}>{curSign(i)}{q ? (Number(String(q.ask).replace(/,/g, '')) - Number(String(q.bid).replace(/,/g, ''))).toFixed(2) : '—'}</div></div>
-                <div className="metric"><div className="k">Volume</div><div className="v num" style={{ fontSize: 18 }}>{q?.volume ?? '7,125'}</div></div>
+                <div className="metric"><div className="k">Volume</div><div className="v num" style={{ fontSize: 18 }}>{q?.volume ?? '—'}</div></div>
               </div>
             </div>
           )}
@@ -135,6 +127,7 @@ function StockPage() {
                     </tr>
                   </thead>
                   <tbody>
+                    {!depthLevels.length && <tr><td colSpan={4} className="t3">Market depth is unavailable for this instrument.</td></tr>}
                     {depthLevels.map((lvl, idx) => (
                       <tr key={idx}>
                         <td style={{ textAlign: 'left' }}>{lvl.bidQty}</td>
@@ -145,8 +138,8 @@ function StockPage() {
                     ))}
                     <tr className="tot-row">
                       <td style={{ textAlign: 'left' }}>Total</td>
-                      <td style={{ textAlign: 'right', color: 'var(--pos)' }}>{totalBidQty}</td>
-                      <td style={{ textAlign: 'left', color: 'var(--neg)' }}>{totalAskQty}</td>
+                      <td style={{ textAlign: 'right', color: 'var(--pos)' }}>{depthLevels.length ? totalBidQty : '—'}</td>
+                      <td style={{ textAlign: 'left', color: 'var(--neg)' }}>{depthLevels.length ? totalAskQty : '—'}</td>
                       <td style={{ textAlign: 'right' }}>Total</td>
                     </tr>
                   </tbody>

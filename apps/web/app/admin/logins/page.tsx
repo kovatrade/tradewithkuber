@@ -53,7 +53,7 @@ function LoginAudit() {
         <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }} disabled={!rows.length} onClick={async () => {
           try {
             const d = await gql<{ loginAudit: LoginEvent[] }>(`query($o:String,$ip:String){ loginAudit(outcome:$o, ip:$ip, limit:500){ ${LOGIN_FIELDS} } }`, { o: outcome || undefined, ip: applied || undefined });
-            save('login-audit.csv', csv(['at', 'username', 'role', 'action', 'outcome', 'detail', 'ip', 'userAgent', 'sessionId', 'requestId'], d.loginAudit as unknown as Record<string, unknown>[]));
+            save('login-audit.csv', csv(['at', 'username', 'isDemo', 'role', 'action', 'outcome', 'detail', 'ip', 'userAgent', 'sessionId', 'requestId'], d.loginAudit as unknown as Record<string, unknown>[]));
           } catch (e) { toast((e as Error).message, true); }
         }}><Icon name="download" size={16} />Export CSV</button>
       </form>
@@ -64,7 +64,7 @@ function LoginAudit() {
             <tbody>{rows.map((r) => (
               <tr key={r.seq}>
                 <td className="num sm lead">{stamp(r.at)}</td>
-                <td data-label="Account">{r.username ? <Link className="w5" href={`/admin/users/${r.userId}`}>{r.username}</Link> : <span className="t3">Unknown username</span>}{r.role && <span className="sub" style={{ display: 'block' }}>{r.role.replace('_', ' ').toLowerCase()}</span>}</td>
+                <td data-label="Account">{r.username ? <Link className="w5" href={`/admin/users/${r.userId}`}>{r.username}</Link> : <span className="t3">Unknown username</span>}{typeof r.isDemo === 'boolean' && <span className={`badge ${r.isDemo ? 'warn' : 'info'}`} style={{ marginLeft: 6 }}>{r.isDemo ? 'Demo' : 'Real'}</span>}{r.role && <span className="sub" style={{ display: 'block' }}>{r.role.replace('_', ' ').toLowerCase()}</span>}</td>
                 <td data-label="Event"><span className="w5">{LOGIN_LABEL[r.action] ?? r.action}</span>{r.detail && <span className="sub" style={{ display: 'block' }}>{r.detail}</span>}</td>
                 <td data-label="IP"><Link className="num" href={`/admin/activity?ip=${encodeURIComponent(r.ip ?? '')}`}>{r.ip ?? '—'}</Link></td>
                 <td className="hide-md t2 sm">{deviceLabel(r.userAgent)}</td>

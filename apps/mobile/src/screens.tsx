@@ -9,6 +9,7 @@ import { Animated, Easing, Linking, PanResponder, Pressable, ScrollView, StyleSh
 import Svg, { Path } from 'react-native-svg';
 import { API_URL, gql, newKey, subscribe } from './api';
 import { useActive } from './active';
+import { markPosition, positionPnlTotal, type MarkablePosition } from './position-mark';
 import { NUM_SCALE, tradeFeedback, usePrefs, usePrivate } from './prefs';
 import { useSplashActive } from './splash';
 import { CONSENT_FIELDS, deviceLabel, LOGIN_FIELDS, LOGIN_LABEL, stamp, type ConsentRecord, type LoginEvent } from './activity';
@@ -27,8 +28,8 @@ import {
   Flash, PriceBox, Section, Sheet, Skeleton, Spread, StatusBadge, SwipeRow, T, Tabs, tap, toast, useQuery, VList, ymdLabel,
 } from './ui';
 
-export interface Quote { instrumentId: string; ltp: string; bid?: string; ask?: string; high?: string; low?: string; change?: string; changePct?: string; ts?: string; source: string }
-export const QF = 'instrumentId ltp bid ask high low change changePct ts source';
+export interface Quote { instrumentId: string; ltp: string; bid?: string; ask?: string; high?: string; low?: string; change?: string; changePct?: string; ts?: string; source: string; open?: string; close?: string; volume?: string; avgPrice?: string; lowerCircuit?: string; upperCircuit?: string; depth?: { levels: { bidQty: number; bidPrice: string; askPrice: string; askQty: number }[]; totalBidQty?: number; totalAskQty?: number } }
+export const QF = 'instrumentId ltp bid ask high low change changePct ts source open close volume avgPrice';
 interface Inst { id: string; symbol: string; name: string; exchange: string; segment: string; expiry?: string; lotClass?: 'MINI' | 'MEGA'; lotLabel?: string; category?: string }
 const INST_FIELDS = 'id symbol name exchange segment expiry lotClass lotLabel category';
 type Cat = '' | 'FUTURES' | 'MCX' | 'OPTIONS' | 'FOREX' | 'CRYPTO' | 'US_STOCK' | 'COMEX' | 'US_INDEX';
@@ -87,22 +88,44 @@ const marketText = (i: Inst) => (i.category === 'FOREX' ? 'Forex' : i.exchange) 
  * Live quotes by instrument id. Streams only while the screen is in use; on return it re-reads a snapshot.
  * Quotes that didn't change keep their object identity, so memoised rows skip re-rendering.
  */
-export function useLiveQuotes(ids: string[]) {
+export function useLiveQuotes(ids: string[], details = false) {
   const [q, setQ] = useState<Record<string, Quote>>({});
   const key = ids.slice().sort().join(',');
+  const fields = details ? `${QF} lowerCircuit upperCircuit depth { levels { bidQty bidPrice askPrice askQty } totalBidQty totalAskQty }` : QF;
   const active = useActive();
   useEffect(() => {
     if (!key || !active) return;
     const list = key.split(',');
-    const merge = (rows: Quote[]) => setQ((s) => {
+    let stopped = false;
+    const streamRevisions = new Map<string, number>();
+    const merge = (rows: Quote[], snapshotRevisions?: Map<string, number>) => { if (stopped) return; setQ((s) => {
       let changed = false;
       const next = { ...s };
-      for (const x of rows) { const cur = s[x.instrumentId]; if (!cur || cur.ltp !== x.ltp || cur.bid !== x.bid || cur.ask !== x.ask || cur.high !== x.high || cur.low !== x.low) { next[x.instrumentId] = x; changed = true; } }
+      for (const x of rows) {
+        if (snapshotRevisions && (streamRevisions.get(x.instrumentId) ?? 0) !== (snapshotRevisions.get(x.instrumentId) ?? 0)) continue;
+        const cur = s[x.instrumentId];
+        if (cur?.ts && x.ts && Date.parse(x.ts) < Date.parse(cur.ts)) continue;
+        if (!cur || JSON.stringify(cur) !== JSON.stringify(x)) { next[x.instrumentId] = x; changed = true; }
+      }
       return changed ? next : s;
+    }); };
+    let fetching = false;
+    const snapshot = async () => {
+      if (fetching || stopped) return;
+      fetching = true;
+      const revisions = new Map(streamRevisions);
+      try { const d = await gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${fields} } }`, { i: list }); merge(d.quotes, revisions); }
+      catch { /* Keep the last good quote until the stream or heartbeat recovers. */ }
+      finally { fetching = false; }
+    };
+    void snapshot();
+    const timer = setInterval(() => { void snapshot(); }, list.length > 50 ? 6000 : 3000);
+    const unsubscribe = subscribe<{ quotesUpdated: Quote[] }>(`subscription($i:[ID!]!){ quotesUpdated(instrumentIds:$i){ ${fields} } }`, { i: list }, (d) => {
+      for (const quote of d.quotesUpdated) streamRevisions.set(quote.instrumentId, (streamRevisions.get(quote.instrumentId) ?? 0) + 1);
+      merge(d.quotesUpdated);
     });
-    gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${QF} } }`, { i: list }).then((d) => merge(d.quotes)).catch(() => undefined);
-    return subscribe<{ quotesUpdated: Quote[] }>(`subscription($i:[ID!]!){ quotesUpdated(instrumentIds:$i){ ${QF} } }`, { i: list }, (d) => merge(d.quotesUpdated));
-  }, [key, active]);
+    return () => { stopped = true; clearInterval(timer); unsubscribe(); };
+  }, [key, active, fields]);
   return q;
 }
 
@@ -323,13 +346,15 @@ export function ThemeButton() {
 }
 
 /* ====================================================================== summary */
-interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; unrealizedPnl: string; openPositions: number; openOrders: number; deposits: string; withdrawals: string; fees: string }
-export const SUMMARY = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl unrealizedPnl openPositions openOrders deposits withdrawals fees } }`;
+interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; openPositions: number; openOrders: number; deposits: string; withdrawals: string; fees: string }
+export const SUMMARY = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl openPositions openOrders deposits withdrawals fees } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier}} }`;
 export function useSummary(userId?: string) {
-  const query = useQuery<{ accountSummary: Summary }>(SUMMARY, { u: userId }, 5000);
+  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[] }>(SUMMARY, { u: userId }, 5000);
+  const quotes = useLiveQuotes((query.data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
+  const pnl = query.data ? positionPnlTotal(query.data.positions.map(p => markPosition(p, quotes[p.instrumentId]))) : undefined;
   const active = useActive();
   useEffect(() => userId || !active ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { void query.refetch(); }), [userId, active, query.refetch]);
-  return query;
+  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl } } };
 }
 
 /** tiles: the watchlist card (small 'Credit balance' label, bold amount, then Positions / Orders tiles). */
@@ -761,7 +786,7 @@ export function OrdersTabs({ virtual, header, initial = 'open' }: { virtual?: bo
   return <OrdersList key={tab} virtual={virtual} header={<>{header}{tabs}</>} statuses={[...tb.s]} canCancel={tab === 'open'} emptyTitle={tb.title} emptyText={tb.text} />;
 }
 
-interface Pos { id: string; instrumentId: string; netQty: number; avgPrice: string; realizedPnl: string; unrealizedPnl?: string; ltp?: string; carriedForward?: boolean; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; multiplier?: number } }
+interface Pos { id: string; instrumentId: string; netQty: number; avgPrice: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl?: string; ltp?: string; carriedForward?: boolean; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; multiplier?: number } }
 /** Positions page top: Balance, Live P/L and Booked in three tiles. */
 export function PositionsSummary() {
   const t = useTheme();
@@ -771,7 +796,7 @@ export function PositionsSummary() {
   const tone = (v?: string) => (toneOfValue(v) === 'flat' ? 'text' : (toneOfValue(v) as 'pos'));
   const tile = (k: string, v: string, c: 'text' | 'pos' | 'neg') => (
     <View style={{ flex: 1, minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: t.line2, borderRadius: R.lg, paddingVertical: 8, paddingHorizontal: 10, gap: 2, backgroundColor: t.bg }}>
-      <T c="text2" w="600" numberOfLines={1} style={{ fontSize: 10, letterSpacing: 0.6, textTransform: 'uppercase' }}>{k}</T>
+      <T c="text2" w="600" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 10, letterSpacing: 0.6, textTransform: 'uppercase' }}>{k}</T>
       <T c={c} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 17, lineHeight: 22, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{v}</T>
     </View>
   );
@@ -779,18 +804,18 @@ export function PositionsSummary() {
     <Row gap={S[2]}>
       {tile('Balance', s ? priv(inr(s.balance).split('.')[0]) : '—', 'text')}
       {tile('Live P/L', s ? inr(s.unrealizedPnl, true) : '—', tone(s?.unrealizedPnl))}
-      {tile('Booked', s ? inr(s.realizedPnl, true) : '—', tone(s?.realizedPnl))}
+      {tile('Booked this week', s ? inr(s.weeklyBookedPnl, true) : '—', tone(s?.weeklyBookedPnl))}
     </Row>
   );
 }
 
 export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?: boolean }) {
   const active = useActive();
-  const [pendingEdit, setPendingEdit] = useState<PendingOrder | null>(null);
   const [exitBusy, setExitBusy] = useState<string | null>(null);
   const exitPending = useRef(false);
   const exitKeys = useRef(new Map<string, string>());
-  const { data, error, loading, refetch } = useQuery<{ positions: Pos[]; orders: PendingOrder[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier } } orders(userId:$u,status:[OPEN],limit:300){ id instrumentId side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange } } }`, { u: userId }, 3000);
+  const { data, error, loading, refetch } = useQuery<{ positions: Pos[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier } } }`, { u: userId }, 3000);
+  const quotes = useLiveQuotes((data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
   const t = useTheme();
   const [cf, setCf] = useState<Pos | null>(null);
   const [cfBusy, setCfBusy] = useState<string | null>(null);
@@ -802,7 +827,7 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
   if (loading && !data) return <Skeleton />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   // Only open positions: once exited, a position leaves this list (its trades stay in Orders).
-  if (!data!.positions.some((p) => p.netQty !== 0) && !data!.orders.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Button size="sm" kind="primary" title="Find instruments" onPress={() => router.push('/search')} /> : undefined}>A position opens when a buy or sell order executes. Exited trades are in Orders.</Empty>;
+  if (!data!.positions.some((p) => p.netQty !== 0)) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Button size="sm" kind="primary" title="Find instruments" onPress={() => router.push('/search')} /> : undefined}>A position opens after execution. Waiting orders and exited trades are in Orders.</Empty>;
   const exit = async (p: Pos) => {
     if (exitPending.current) return;
     exitPending.current = true; setExitBusy(p.id);
@@ -824,7 +849,7 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
     } catch (e) { toast((e as Error).message, true); }
     finally { setCfBusy(null); }
   };
-  const openPos = data!.positions.filter((p) => p.netQty !== 0);
+  const openPos = data!.positions.filter((p) => p.netQty !== 0).map(p => markPosition(p, quotes[p.instrumentId]));
   // Market closed for any open position: square off is not allowed (same as a normal order).
   const closedMsg = rules.data?.tradingRules.sessions.find((x) => !x.isOpen && openPos.some((p) => p.instrument?.exchange === x.exchange))?.message ?? null;
   const squareOffAll = async () => {
@@ -842,23 +867,6 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
   const label = { fontSize: 9, letterSpacing: 0.5, textTransform: 'uppercase' as const };
   return (
     <View style={{ gap: S[2] }}>
-      {data!.orders.length > 0 && (
-        <View style={{ gap: S[2] }}>
-          <T w="700">Pending orders ({data!.orders.length})</T>
-          <T v="xs" c="text2">Waiting orders are not open positions. Quantity, P&amp;L and brokerage change only after execution.</T>
-          {data!.orders.map(o => (
-            <View key={o.id} style={{ borderWidth: 1, borderColor: t.line2, borderRadius: R.lg, padding: S[3], gap: 6 }}>
-              <ScriptName i={o.instrument} />
-              <T v="sm" c={o.side === 'BUY' ? 'pos' : 'neg'} w="700">{o.side} {o.quantity} lot{o.quantity === 1 ? '' : 's'} · {o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'}</T>
-              <Spread>
-                <T v="sm">{o.type === 'LIMIT' ? 'Limit' : 'Trigger'} ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</T>
-                {canTrade && <Button size="sm" title={o.triggeredAt ? 'Manage' : 'Modify / Cancel'} onPress={() => setPendingEdit(o)} />}
-              </Spread>
-              <T v="xs" c="text2">{o.triggeredAt ? 'Triggered; waiting for an executable market price' : 'Pending execution'}</T>
-            </View>
-          ))}
-        </View>
-      )}
       {canTrade && openPos.length > 0 && (
         <Spread style={{ alignItems: 'center' }}>
           <T c={closedMsg ? 'neg' : 'text2'} w="600">{closedMsg ? 'Market closed' : `${openPos.length} open position${openPos.length > 1 ? 's' : ''}`}</T>
@@ -919,7 +927,6 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
           </View>
         );
       })}
-      {pendingEdit && <ModifyOrderSheet o={pendingEdit} onClose={() => setPendingEdit(null)} onDone={() => { setPendingEdit(null); void refetch(); }} />}
       <Sheet visible={sqOff} title="Square off all positions?" sub={`${openPos.length} open position${openPos.length > 1 ? 's' : ''} will be exited at market price.`} onClose={() => !sqBusy && setSqOff(false)}>
         <View style={{ gap: 6 }}>
           {openPos.map((p) => (
@@ -1027,7 +1034,7 @@ export function ProfileView() {
         {!isPlatformAdmin(me?.role) && <Item icon="alert" label="Request account reset" sub="Staff approval is required; historical data is retained" onPress={() => router.push('/wipe')} />}
         {/* Administrative security and activity controls are only shown to staff. */}
         <NotificationsItem />
-        <Item icon="lock" label="Login history" sub="Sign-ins and failed attempts, and the rules you accepted" onPress={() => router.push('/logins')} />
+        {isPlatformAdmin(me?.role) && <Item icon="lock" label="Login history" sub="Sign-ins and failed attempts across all accounts" onPress={() => router.push('/admin-tools/logins')} />}
         {me?.role !== 'TRADER' && <Item icon="activity" label="Account activity" sub="Every action with time, IP and device" onPress={() => router.push('/activity')} />}
         {me?.role === 'TRADER' && <>
           <Item icon="file" label="Transactions" sub="Every credit and debit on your account" onPress={() => router.push('/ledger')} />
@@ -1214,7 +1221,8 @@ export function ConsentList({ userId }: { userId?: string }) {
 
 /* ====================================================================== account detail (broker / admin) */
 export function AccountDetailView({ id }: { id: string }) {
-  const u = useQuery<{ user: { id: string; resetDisabledAt?: string; displayName: string; username: string; status: string; role: string } }>(`query($id:ID!){ user(id:$id){ id resetDisabledAt displayName username status role } }`, { id });
+  const { me } = useAuth();
+  const u = useQuery<{ user: { id: string; resetDisabledAt?: string; displayName: string; username: string; status: string; role: string; isDemo: boolean } }>(`query($id:ID!){ user(id:$id){ id resetDisabledAt displayName username status role isDemo } }`, { id });
   const [tab, setTab] = useState<'pos' | 'ord' | 'led' | 'req' | 'log'>('pos');
   const [pay, setPay] = useState<'DEPOSIT' | 'WITHDRAWAL' | null>(null);
   const t = useTheme();
@@ -1229,13 +1237,14 @@ export function AccountDetailView({ id }: { id: string }) {
             <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: t.brandSoft, alignItems: 'center', justifyContent: 'center' }}><T v="h3" c="brand">{initials(x.displayName)}</T></View>
             <View style={{ flex: 1, gap: 4 }}><T v="h2">{x.displayName}</T><Row gap={S[2]}><T v="sm" c="text2">{x.username}</T><StatusBadge v={x.status} /></Row></View>
           </Row>
+          <Notice tone={x.isDemo ? 'warn' : 'info'}>{x.isDemo ? 'Demo account. Balances and trades are practice data.' : 'Registered trader. This view shows this account’s own balances and trades.'}</Notice>
           <SummaryBlock userId={id} title="Available balance" />
-          {x.status === 'ACTIVE' && <Row>
+          {x.status === 'ACTIVE' && !x.isDemo && <Row>
             <Button block title="Request withdrawal" onPress={() => setPay('WITHDRAWAL')} />
             <Button block kind="primary" title="Request deposit" onPress={() => setPay('DEPOSIT')} />
           </Row>}
-          <Tabs scroll value={tab} onChange={setTab} items={[{ k: 'pos', label: 'Positions' }, { k: 'ord', label: 'Orders' }, { k: 'led', label: 'Ledger' }, { k: 'req', label: 'Fund requests' }, { k: 'log', label: 'Logins' }]} />
-          {tab === 'log' && <LoginHistoryList userId={id} />}
+          <Tabs scroll value={tab} onChange={setTab} items={[{ k: 'pos', label: 'Positions' }, { k: 'ord', label: 'Orders' }, { k: 'led', label: 'Ledger' }, { k: 'req', label: 'Fund requests' }, ...(isPlatformAdmin(me?.role) ? [{ k: 'log' as const, label: 'Logins' }] : [])]} />
+          {tab === 'log' && isPlatformAdmin(me?.role) && <LoginHistoryList userId={id} />}
           {tab === 'pos' && <PositionsList userId={id} />}
           {tab === 'ord' && <OrdersList userId={id} statuses={['OPEN', 'FILLED', 'REJECTED', 'CANCELLED']} emptyText="This trader hasn't placed any orders." />}
           {tab === 'led' && <LedgerList userId={id} />}

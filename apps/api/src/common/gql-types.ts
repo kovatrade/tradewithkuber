@@ -162,6 +162,7 @@ export class Position {
   @Field(() => Int) netQty: number;
   @Field() avgPrice: string;
   @Field() realizedPnl: string;
+  @Field({ description: 'Booked P&L for this contract since Saturday 00:00 IST.' }) weeklyBookedPnl: string;
   @Field({ nullable: true }) unrealizedPnl?: string;
   @Field({ nullable: true }) ltp?: string;
   @Field({ description: 'True when the trader carried this open position forward today (it is not auto cut at the end of the day).' }) carriedForward: boolean;
@@ -193,6 +194,8 @@ export class AccountSummary {
   @Field() deposits: string;
   @Field() withdrawals: string;
   @Field() realizedPnl: string;
+  @Field({ description: 'Booked P&L since Saturday 00:00 IST; does not alter the ledger balance.' }) weeklyBookedPnl: string;
+  @Field() bookedWeekStartedAt: Date;
   @Field() unrealizedPnl: string;
   @Field() fees: string;
   @Field(() => Int) openPositions: number;
@@ -317,6 +320,8 @@ export class ReconciliationRun {
 export class AdminOverview {
   @Field(() => Int) brokers: number;
   @Field(() => Int) traders: number;
+  @Field(() => Int) realTraders: number;
+  @Field(() => Int) demoTraders: number;
   @Field(() => Int) activeTraders: number;
   @Field(() => Int) suspended: number;
   @Field(() => Int) pendingAccounts: number;

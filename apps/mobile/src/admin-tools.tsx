@@ -966,7 +966,7 @@ function LoginConsent() {
       const d = await gql<{ loginAudit: LoginEvent[] }>(loginsQuery, { ...vars, b: undefined, n: 500 });
       await shareCsv(
         'login-audit',
-        ['at', 'username', 'role', 'action', 'outcome', 'detail', 'ip', 'userAgent', 'sessionId', 'requestId'],
+        ['at', 'username', 'isDemo', 'role', 'action', 'outcome', 'detail', 'ip', 'userAgent', 'sessionId', 'requestId'],
         d.loginAudit,
       );
     } else {
@@ -1051,7 +1051,7 @@ function LoginConsent() {
         }
         render={(r) => (
           <ListRow
-            title={r.username ?? 'Unknown account'}
+            title={`${r.username ?? 'Unknown account'}${'isDemo' in r && typeof r.isDemo === 'boolean' ? r.isDemo ? ' · Demo' : ' · Real' : ''}`}
             sub={
               'seq' in r
                 ? `${stamp(r.at)} ? ${r.action} ? ${r.outcome} ? ${r.ip ?? ''}`

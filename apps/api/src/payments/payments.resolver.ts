@@ -76,9 +76,10 @@ export class PaymentsResolver {
     @Args('search', { nullable: true }) search?: string,
     @Args('from', { nullable: true }) from?: Date,
     @Args('to', { nullable: true }) to?: Date,
+    @Args('isDemo', { nullable: true }) isDemo?: boolean,
   ) {
     if (from && to && from >= to) throw badInput('The end date must follow the start date.');
-    return this.withNames(await this.payments.list(a, { status: status as any, userId, limit: clampLimit(limit), offset: Math.max(0, Math.min(offset ?? 0, 1_000_000)), type, search, from, to }));
+    return this.withNames(await this.payments.list(a, { status: status as any, userId, limit: clampLimit(limit), offset: Math.max(0, Math.min(offset ?? 0, 1_000_000)), type, search, from, to, isDemo }));
   }
 
   @Roles('SUPER_ADMIN', 'DEVELOPER')

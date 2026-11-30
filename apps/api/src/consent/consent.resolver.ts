@@ -34,6 +34,7 @@ class ConsentRecord {
 
 @ObjectType()
 class LoginEvent {
+  @Field(() => Boolean, { nullable: true }) isDemo?: boolean;
   @Field() seq: string;
   @Field() at: Date;
   @Field() action: string;
@@ -52,10 +53,10 @@ const toConsent = (c: ConsentRow, username?: string, displayName?: string): Cons
   id: c.id, userId: c.userId, username, displayName, sessionId: c.sessionId, termsVersion: c.termsVersion, rules: c.termsText as string[], acceptedAt: c.acceptedAt,
   ip: c.ip, userAgent: c.userAgent ?? undefined, client: c.client ?? undefined, requestId: c.requestId ?? undefined,
 });
-const toLogin = (e: AuditEventRow, username?: string | null, role?: string | null): LoginEvent => {
+const toLogin = (e: AuditEventRow, username?: string | null, role?: string | null, isDemo?: boolean | null): LoginEvent => {
   const m = (e.metadata ?? {}) as Record<string, unknown>;
   const detail = m.via ? String(m.via) : m.mfa === true ? 'password + 2-step code' : m.mfa === false ? 'password' : m.reason ? String(m.reason).replace(/_/g, ' ') : m.fails ? `failed attempts: ${m.fails}` : undefined;
-  return { seq: e.seq.toString(), at: e.createdAt, action: e.action, outcome: e.outcome, userId: e.actorId ?? undefined, username: username ?? undefined, role: role ?? e.actorRole ?? undefined, ip: e.ip ?? undefined, userAgent: e.userAgent ?? undefined, sessionId: e.sessionId ?? undefined, requestId: e.requestId ?? undefined, detail };
+  return { seq: e.seq.toString(), at: e.createdAt, action: e.action, outcome: e.outcome, userId: e.actorId ?? undefined, username: username ?? undefined, isDemo: isDemo ?? undefined, role: role ?? e.actorRole ?? undefined, ip: e.ip ?? undefined, userAgent: e.userAgent ?? undefined, sessionId: e.sessionId ?? undefined, requestId: e.requestId ?? undefined, detail };
 };
 const date = (s?: string) => {
   if (!s) return undefined;
@@ -105,8 +106,8 @@ export class ConsentResolver {
     return rows.map((r) => toConsent(r.c, r.username, r.displayName));
   }
 
-  @AllowWithoutMfa()
-  @Query(() => [LoginEvent], { description: 'Sign-in history (successful and failed) for one account — yours by default.' })
+  @Roles('SUPER_ADMIN', 'DEVELOPER')
+  @Query(() => [LoginEvent], { description: 'Administrator-only sign-in history for one account.' })
   async loginHistory(
     @CurrentActor() a: Actor,
     @Ctx() c: GqlContext,
@@ -118,7 +119,7 @@ export class ConsentResolver {
     await this.policy.assertCanAccessUser(a, target, c.ip);
     if (beforeSeq && !/^\d{1,19}$/.test(beforeSeq)) throw badInput('Invalid cursor.');
     const rows = await this.consent.loginEvents({ userId: target, beforeSeq: beforeSeq ? BigInt(beforeSeq) : undefined, limit: clampLimit(limit, 50, 200) });
-    return rows.map((r) => toLogin(r.e, r.username, r.role));
+    return rows.map((r) => toLogin(r.e, r.username, r.role, r.isDemo));
   }
 
   @Roles('SUPER_ADMIN', 'DEVELOPER')
@@ -135,6 +136,6 @@ export class ConsentResolver {
     if (ip && !IP_RE.test(ip)) throw badInput('Invalid IP address.');
     if (beforeSeq && !/^\d{1,19}$/.test(beforeSeq)) throw badInput('Invalid cursor.');
     const rows = await this.consent.loginEvents({ userId, ip, outcome, from: date(from), to: date(to), beforeSeq: beforeSeq ? BigInt(beforeSeq) : undefined, limit: clampLimit(limit, 100, 500) });
-    return rows.map((r) => toLogin(r.e, r.username, r.role));
+    return rows.map((r) => toLogin(r.e, r.username, r.role, r.isDemo));
   }
 }

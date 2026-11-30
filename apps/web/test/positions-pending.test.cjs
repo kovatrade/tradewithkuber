@@ -9,12 +9,16 @@ const { renderToStaticMarkup } = require('react-dom/server');
 
 function screen(data, canTrade = true) {
   const module = { exports: {} };
+  const marks = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../lib/position-mark.ts'), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { module: marks, exports: marks.exports });
   const component = ({ children }) => React.createElement('div', null, children);
   const mocks = {
     '@/lib/hooks': { useQuery: () => ({ data, loading: false, refetch: async () => {} }) },
+    '@/lib/position-mark': marks.exports,
     '@/lib/format': { inr: v => String(v ?? '0'), tone: () => 'flat' },
     './ScriptName': { ScriptName: ({ i }) => React.createElement('span', null, i?.name) },
-    './ui': { useToast: () => () => {}, Empty: component, ErrorState: component, SkeletonRows: component },
+    './ui': { useToast: () => () => {}, Empty: ({ title, children }) => React.createElement('div', null, title, children), ErrorState: component, SkeletonRows: component },
   };
   const source = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../components/trading.tsx'), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -25,20 +29,16 @@ const instrument = { symbol: 'GOLDM', name: 'Gold Mini' };
 const limit = { id: 'pending-limit', instrumentId: 'gold', type: 'LIMIT', side: 'BUY', quantity: 5, limitPrice: '900.00', instrument };
 const position = { id: 'position', instrumentId: 'gold', netQty: 2, avgPrice: '895.00', unrealizedPnl: '4.50', realizedPnl: '0.00', ltp: '900.00', instrument };
 
-test('Positions shows an unfilled limit even when there is no open position, with no fake open P&L or Exit', () => {
+test('an unfilled limit stays out of Positions when there is no executed position', () => {
   const html = screen({ positions: [], orders: [limit] });
-  assert.match(html, /Pending orders \(1\)/);
-  assert.match(html, /Gold Mini/);
-  assert.match(html, /BUY 5 lots/);
-  assert.match(html, /Limit price/);
-  assert.match(html, /Modify \/ Cancel/);
+  assert.match(html, /No open positions/);
+  assert.doesNotMatch(html, /Pending orders|Gold Mini|BUY 5 lots|Limit price|Modify \/ Cancel/);
   assert.doesNotMatch(html, /Total open P&amp;L|>Exit</);
 });
 
-test('a protective SL-M stays visible alongside the real position without adding its quantity to P&L', () => {
+test('a waiting protective SL-M is not listed with the executed position', () => {
   const html = screen({ positions: [position], orders: [{ ...limit, type: 'STOP_LOSS', side: 'SELL', quantity: 2, triggerPrice: '880.00' }] });
-  assert.match(html, /SL-M/);
-  assert.match(html, /Trigger price/);
+  assert.doesNotMatch(html, /SL-M|Trigger price/);
   assert.match(html, /Total open P&amp;L/);
   assert.match(html, /4\.50/);
   assert.match(html, />Exit</);
@@ -52,8 +52,8 @@ test('after execution, the pending row disappears and the filled position is sho
   assert.match(html, />Exit</);
 });
 
-test('read-only positions expose pending orders without trading actions', () => {
+test('read-only positions also exclude pending orders', () => {
   const html = screen({ positions: [], orders: [limit] }, false);
-  assert.match(html, /Pending orders/);
+  assert.match(html, /No open positions/);
   assert.doesNotMatch(html, /Modify \/ Cancel|>Exit</);
 });

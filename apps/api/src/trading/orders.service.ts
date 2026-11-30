@@ -728,7 +728,7 @@ export class OrdersService implements OnModuleInit {
     return this.dbs.db
       .select()
       .from(positions)
-      .where(and(eq(positions.userId, userId), sql`(${positions.netQty} <> 0 OR ${positions.realizedPnlMinor} <> 0)`))
+      .where(and(eq(positions.userId, userId), sql`${positions.mode} = (select u.mode from users u where u.id = ${userId})`, sql`(${positions.netQty} <> 0 OR ${positions.realizedPnlMinor} <> 0)`))
       .orderBy(desc(positions.updatedAt));
   }
 }

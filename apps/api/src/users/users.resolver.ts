@@ -78,8 +78,9 @@ export class UsersResolver {
     @Args('brokerId', { type: () => ID, nullable: true }) brokerId?: string,
     @Args('limit', { type: () => Int, nullable: true }) limit?: number,
     @Args('offset', { type: () => Int, nullable: true }) offset?: number,
+    @Args('isDemo', { nullable: true }) isDemo?: boolean,
   ): Promise<UserPage> {
-    const r = await this.users.list(a, { role, status, search, brokerId, limit: clampLimit(limit), offset: Math.max(0, Math.min(offset ?? 0, 100_000)) });
+    const r = await this.users.list(a, { role, status, search, brokerId, isDemo, limit: clampLimit(limit), offset: Math.max(0, Math.min(offset ?? 0, 100_000)) });
     return { items: await this.withNames(r.items.map((u) => UserType.from(u, a)), r.items, a), total: r.total };
   }
 
@@ -186,8 +187,8 @@ export class UsersResolver {
 
   @Roles('SUPER_ADMIN', 'DEVELOPER')
   @Query(() => AdminOverview)
-  async adminOverview(): Promise<AdminOverview> {
-    const o = await this.users.adminOverview();
+  async adminOverview(@Args('isDemo', { type: () => Boolean, nullable: true, defaultValue: false }) isDemo: boolean | null = false): Promise<AdminOverview> {
+    const o = await this.users.adminOverview(isDemo);
     const [last] = await this.recon.latest(1);
     return {
       ...o,

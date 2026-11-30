@@ -1,4 +1,5 @@
 import { priceMultiplier } from '../trading/instrument-meta';
+import { tradingWeekStart } from '../common/trading-week';
 import { isPlatformAdmin } from '../common/roles';
 import { emailColumns, emailIndex, normalizeEmail, normalizePhone, phoneColumns, phoneIndex } from '../common/pii';
 import { soleAdminMayApprove } from '../common/maker-checker';
@@ -65,9 +66,10 @@ export class UsersService {
     return u;
   }
 
-  async list(actor: Actor, f: { role?: Role; status?: string; search?: string; brokerId?: string; limit: number; offset: number }) {
+  async list(actor: Actor, f: { role?: Role; status?: string; search?: string; brokerId?: string; isDemo?: boolean | null; limit: number; offset: number }) {
     const where: (SQL | undefined)[] = [this.policy.userScope(actor), sql`NOT (${users.role} = 'SUPER_ADMIN' AND ${users.status} <> 'ACTIVE')`];
     if (f.role) where.push(eq(users.role, f.role));
+    if (typeof f.isDemo === 'boolean') where.push(eq(users.isDemo, f.isDemo));
     if (f.status) where.push(eq(users.status, f.status as any));
     if (f.brokerId) where.push(eq(users.brokerId, f.brokerId));
     if (f.search) {
@@ -243,16 +245,18 @@ export class UsersService {
   async accountSummary(actor: Actor, userId: string, ip?: string) {
     const u = await this.get(actor, userId, ip);
     const cash = await this.ledger.cashAccount(this.dbs.db, userId, u.mode);
+    const bookedWeekStartedAt = tradingWeekStart();
     const [balance, marginUsed, totals, pos, credits] = await Promise.all([
       this.ledger.balance(this.dbs.db, cash),
       this.dbs.db.transaction((tx) => this.orders.marginUsed(tx, userId)),
       this.dbs.db
-        .select({ kind: journalEntries.kind, s: sql<string>`COALESCE(SUM(${ledgerPostings.amountMinor}),0)::text` })
+        .select({ kind: journalEntries.kind, s: sql<string>`COALESCE(SUM(${ledgerPostings.amountMinor}),0)::text`,
+          weekly: sql<string>`COALESCE(SUM(CASE WHEN ${ledgerPostings.createdAt} >= ${bookedWeekStartedAt.toISOString()}::timestamptz THEN ${ledgerPostings.amountMinor} ELSE 0 END),0)::text` })
         .from(ledgerPostings)
         .innerJoin(journalEntries, eq(journalEntries.id, ledgerPostings.journalId))
         .where(and(eq(ledgerPostings.accountId, cash), afterWipeFor(actor, ledgerPostings.createdAt, userId)))
         .groupBy(journalEntries.kind),
-      this.dbs.db.select().from(positions).where(eq(positions.userId, userId)),
+      this.dbs.db.select().from(positions).where(and(eq(positions.userId, userId), eq(positions.mode, u.mode))),
       this.dbs.db.select({ amount: sql<string>`COALESCE(SUM(${ledgerPostings.amountMinor}), 0)::text` })
         .from(ledgerPostings).innerJoin(journalEntries, eq(journalEntries.id, ledgerPostings.journalId))
         .where(and(eq(ledgerPostings.accountId, cash), sql`${ledgerPostings.amountMinor} > 0`, inArray(journalEntries.kind, ['OPENING_BALANCE', 'DEPOSIT']))),
@@ -265,14 +269,16 @@ export class UsersService {
       openPositions++;
       const q = this.market.quote(p.instrumentId);
       if (!q) continue;
-      const mark = p.netQty > 0 ? q.bidMinor : q.askMinor;
+      const touch = p.netQty > 0 ? q.bidMinor : q.askMinor;
+      const mark = touch > 0n ? touch : q.ltpMinor;
+      if (mark <= 0n) continue;
       const i = this.market.instrument(p.instrumentId);
       unrealized += (mark - p.avgPriceMinor) * BigInt(p.netQty) * BigInt(priceMultiplier(i?.exchange, i?.symbol));
     }
     const [{ openOrders }] = await this.dbs.db
       .select({ openOrders: sql<number>`count(*)::int` })
       .from(orders)
-      .where(and(eq(orders.userId, userId), eq(orders.status, 'OPEN')));
+      .where(and(eq(orders.userId, userId), eq(orders.mode, u.mode), eq(orders.status, 'OPEN')));
     return {
       userId,
       mode: u.mode,
@@ -283,6 +289,8 @@ export class UsersService {
       depositsMinor: t('DEPOSIT'),
       withdrawalsMinor: -t('WITHDRAWAL'),
       realizedPnlMinor: t('TRADE_PNL'),
+      weeklyBookedPnlMinor: BigInt(totals.find(x => x.kind === 'TRADE_PNL')?.weekly ?? '0'),
+      bookedWeekStartedAt,
       feesMinor: -t('FEE'),
       unrealizedPnlMinor: unrealized,
       openPositions,
@@ -404,21 +412,25 @@ export class UsersService {
     });
   }
 
-  async adminOverview() {
+  async adminOverview(isDemo: boolean | null = false) {
     const db = this.dbs.db;
+    const accountScope = typeof isDemo === 'boolean' ? eq(users.isDemo, isDemo) : undefined;
     const [byRole, [pendingPayments], [pendingUsers], [openOrders], [denials]] = await Promise.all([
-      db.select({ role: users.role, status: users.status, c: sql<number>`count(*)::int` }).from(users).groupBy(users.role, users.status),
-      db.select({ c: sql<number>`count(*)::int`, s: sql<string>`COALESCE(SUM(${paymentRequests.amountMinor}),0)::text` }).from(paymentRequests).where(eq(paymentRequests.status, 'REQUESTED')),
-      db.select({ c: sql<number>`count(*)::int` }).from(users).where(eq(users.status, 'PENDING')),
-      db.select({ c: sql<number>`count(*)::int` }).from(orders).where(eq(orders.status, 'OPEN')),
+      db.select({ role: users.role, status: users.status, isDemo: users.isDemo, c: sql<number>`count(*)::int` }).from(users).groupBy(users.role, users.status, users.isDemo),
+      db.select({ c: sql<number>`count(*)::int`, s: sql<string>`COALESCE(SUM(${paymentRequests.amountMinor}),0)::text` }).from(paymentRequests).innerJoin(users, eq(users.id, paymentRequests.userId)).where(and(eq(paymentRequests.status, 'REQUESTED'), accountScope)),
+      db.select({ c: sql<number>`count(*)::int` }).from(users).where(and(eq(users.status, 'PENDING'), accountScope)),
+      db.select({ c: sql<number>`count(*)::int` }).from(orders).innerJoin(users, eq(users.id, orders.userId)).where(and(eq(orders.status, 'OPEN'), eq(orders.mode, users.mode), accountScope)),
       db.execute<{ c: number }>(sql`SELECT count(*)::int AS c FROM audit_events WHERE outcome IN ('DENIED','FAILURE') AND created_at > now() - interval '24 hours'`).then((r) => r.rows),
     ]);
-    const count = (role: string, status?: string) => byRole.filter((r) => r.role === role && (!status || r.status === status)).reduce((a, r) => a + r.c, 0);
+    const scoped = byRole.filter(r => isDemo === null || r.isDemo === isDemo);
+    const count = (role: string, status?: string) => scoped.filter((r) => r.role === role && (!status || r.status === status)).reduce((a, r) => a + r.c, 0);
     return {
       brokers: count('BROKER'),
       traders: count('TRADER'),
       activeTraders: count('TRADER', 'ACTIVE'),
-      suspended: byRole.filter((r) => r.status === 'SUSPENDED').reduce((a, r) => a + r.c, 0),
+      realTraders: byRole.filter(r => r.role === 'TRADER' && !r.isDemo).reduce((n, r) => n + r.c, 0),
+      demoTraders: byRole.filter(r => r.role === 'TRADER' && r.isDemo).reduce((n, r) => n + r.c, 0),
+      suspended: scoped.filter((r) => r.status === 'SUSPENDED').reduce((a, r) => a + r.c, 0),
       pendingAccounts: pendingUsers.c,
       pendingPayments: pendingPayments.c,
       pendingPaymentsMinor: BigInt(pendingPayments.s),

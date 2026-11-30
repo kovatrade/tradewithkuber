@@ -1,23 +1,29 @@
 'use client';
 import Link from 'next/link';
+import { useState } from 'react';
+import { AccountScopeFilter, scopeIsDemo, type AccountScope } from '@/components/account-scope';
 import { Icon, type IconName } from '@/components/icons';
 import { PAYMENT_FIELDS, type Payment } from '@/components/trading';
 import { Empty, ErrorState, Metrics, PageHead, SectionHead, SkeletonRows, Status } from '@/components/ui';
 import { inr, when } from '@/lib/format';
 import { useQuery } from '@/lib/hooks';
 
-interface Overview { brokers: number; traders: number; activeTraders: number; suspended: number; pendingAccounts: number; pendingPayments: number; pendingPaymentsAmount: string; openOrders: number; securityEvents24h: number; lastReconciliation?: { ok: boolean; createdAt: string } }
+interface Overview { brokers: number; traders: number; realTraders: number; demoTraders: number; activeTraders: number; suspended: number; pendingAccounts: number; pendingPayments: number; pendingPaymentsAmount: string; openOrders: number; securityEvents24h: number; lastReconciliation?: { ok: boolean; createdAt: string } }
 interface Ev { id: string; action: string; outcome: string; createdAt: string; actorRole?: string; entityType?: string }
 
 export default function AdminHome() {
-  const { data, error, refetch } = useQuery<{ adminOverview: Overview }>(`{ adminOverview { brokers traders activeTraders suspended pendingAccounts pendingPayments pendingPaymentsAmount openOrders securityEvents24h lastReconciliation { ok createdAt } } }`, undefined, { pollMs: 15_000 });
-  const pays = useQuery<{ paymentRequests: Payment[] }>(`{ paymentRequests(status:[REQUESTED], limit:5){ ${PAYMENT_FIELDS} } }`, undefined, { pollMs: 15_000 });
+  const [scope, setScope] = useState<AccountScope>('REAL');
+  return <AdminHomeContent key={scope} scope={scope} onScopeChange={setScope} />;
+}
+function AdminHomeContent({ scope, onScopeChange }: { scope: AccountScope; onScopeChange: (scope: AccountScope) => void }) {
+  const { data, error, refetch } = useQuery<{ adminOverview: Overview }>(`query($d:Boolean){ adminOverview(isDemo:$d) { brokers traders realTraders demoTraders activeTraders suspended pendingAccounts pendingPayments pendingPaymentsAmount openOrders securityEvents24h lastReconciliation { ok createdAt } } }`, { d: scopeIsDemo(scope) }, { pollMs: 15_000 });
+  const pays = useQuery<{ paymentRequests: Payment[] }>(`query($d:Boolean){ paymentRequests(isDemo:$d,status:[REQUESTED], limit:5){ ${PAYMENT_FIELDS} } }`, { d: scopeIsDemo(scope) }, { pollMs: 15_000 });
   const audit = useQuery<{ auditEvents: Ev[] }>(`{ auditEvents(limit: 6) { id action outcome createdAt actorRole entityType } }`, undefined, { pollMs: 15_000 });
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   const o = data?.adminOverview;
   const alerts: { icon: IconName; text: string; href: string; tone: 'warn' | 'err' }[] = o ? [
-    ...(o.pendingPayments ? [{ icon: 'rupee' as const, text: `${o.pendingPayments} fund request${o.pendingPayments > 1 ? 's' : ''} (₹${inr(o.pendingPaymentsAmount)}) waiting for review`, href: '/admin/payments', tone: 'warn' as const }] : []),
-    ...(o.pendingAccounts ? [{ icon: 'users' as const, text: `${o.pendingAccounts} new account${o.pendingAccounts > 1 ? 's' : ''} waiting for approval`, href: '/admin/users?status=PENDING', tone: 'warn' as const }] : []),
+    ...(o.pendingPayments ? [{ icon: 'rupee' as const, text: `${o.pendingPayments} fund request${o.pendingPayments > 1 ? 's' : ''} (₹${inr(o.pendingPaymentsAmount)}) waiting for review`, href: `/admin/payments?scope=${scope}`, tone: 'warn' as const }] : []),
+    ...(o.pendingAccounts ? [{ icon: 'users' as const, text: `${o.pendingAccounts} new account${o.pendingAccounts > 1 ? 's' : ''} waiting for approval`, href: `/admin/users?status=PENDING&scope=${scope}`, tone: 'warn' as const }] : []),
     ...(o.securityEvents24h ? [{ icon: 'shield' as const, text: `${o.securityEvents24h} denied or failed action${o.securityEvents24h > 1 ? 's' : ''} in the last 24 hours`, href: '/admin/audit', tone: 'err' as const }] : []),
     ...(!o.lastReconciliation ? [{ icon: 'scale' as const, text: 'Books haven’t been reconciled yet', href: '/admin/reconciliation', tone: 'warn' as const }] : !o.lastReconciliation.ok ? [{ icon: 'scale' as const, text: 'The last reconciliation found problems', href: '/admin/reconciliation', tone: 'err' as const }] : []),
   ] : [];
@@ -25,9 +31,13 @@ export default function AdminHome() {
   return (
     <div className="stack" style={{ gap: 40 }}>
       <PageHead title="Overview" sub="Platform health, risk alerts and work waiting for you." />
+      <AccountScopeFilter value={scope} onChange={onScopeChange} />
+      <p className="t3 sm">Account activity follows this filter. Security alerts, reconciliation and the recent platform activity log cover all accounts.</p>
       {!o ? <div className="skeleton" style={{ height: 84, borderRadius: 12 }} /> : (
         <Metrics items={[
           { k: 'Brokers', v: o.brokers },
+          { k: 'Real traders · platform total', v: o.realTraders },
+          { k: 'Demo accounts · platform total', v: o.demoTraders },
           { k: 'Traders · active', v: `${o.traders} · ${o.activeTraders}` },
           { k: 'Open orders', v: o.openOrders },
           { k: 'Suspended accounts', v: o.suspended },
@@ -49,11 +59,11 @@ export default function AdminHome() {
       </section>
       <div className="two">
         <section className="section">
-          <SectionHead title="Waiting for review"><Link className="btn btn-sm btn-ghost" href="/admin/payments">Review all<Icon name="chevronRight" size={16} /></Link></SectionHead>
+          <SectionHead title="Waiting for review"><Link className="btn btn-sm btn-ghost" href={`/admin/payments?scope=${scope}`}>Review all<Icon name="chevronRight" size={16} /></Link></SectionHead>
           {pays.loading && !pays.data ? <SkeletonRows rows={3} pad={false} /> : !pays.data?.paymentRequests.length ? <Empty icon="check" title="Nothing to review" /> : (
             <div className="list">{pays.data.paymentRequests.map((p) => (
-              <Link key={p.id} href="/admin/payments" className="list-row">
-                <div className="grow"><div className="w5">{p.username} · {p.type === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'}</div><div className="t3">{when(p.createdAt)}</div></div>
+              <Link key={p.id} href={`/admin/payments?scope=${scope}`} className="list-row">
+                <div className="grow"><div className="w5">{p.username} · {p.type === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'} <span className={`badge ${p.isDemo ? 'warn' : 'info'}`}>{p.isDemo ? 'Demo' : 'Real'}</span></div><div className="t3">{when(p.createdAt)}</div></div>
                 <span className="num w6">₹{inr(p.amount)}</span>
               </Link>
             ))}</div>

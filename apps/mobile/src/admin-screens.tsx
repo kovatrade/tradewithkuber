@@ -9,7 +9,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { AccountResetPanel, PlatformResetPanel, ReenableResetTrader } from './resets';
 import { useSoleAdmin } from './sole-admin';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
+import { AccountScopeFilter, scopeIsDemo, type AccountScope } from './account-scope';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { CONSENT_FIELDS, deviceLabel, LOGIN_FIELDS, LOGIN_LABEL, stamp, type ConsentRecord, type LoginEvent } from './activity';
@@ -48,21 +49,27 @@ const UserItem = memo(function UserItem({ u, broker }: { u: UserRow; broker?: st
   return (
     <ListRow onPress={() => router.push(`/admin-user/${u.id}`)} label={`${u.displayName}, ${ROLE[u.role]}, ${u.status}`}
       left={<View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: t.brandSoft, alignItems: 'center', justifyContent: 'center' }}><T v="sm" c="brand" w="700">{initials(u.displayName)}</T></View>}
-      title={<Row gap={6}><T w="600" numberOfLines={1} style={{ flexShrink: 1 }}>{u.displayName}</T>{u.isDemo ? <Badge text="Demo" /> : null}</Row>}
+      title={<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}><T w="600" style={{ flexShrink: 1 }}>{u.displayName}</T><Badge text={u.isDemo ? 'Demo' : 'Real'} tone={u.isDemo ? 'warn' : 'info'} /></View>}
       sub={`${u.username} · ${ROLE[u.role]}${u.brokerName ?? broker ? ` · broker ${u.brokerName ?? broker}` : ''}${u.status === 'PENDING' ? `\nRequested ${when(u.createdAt)}${u.createdByName ? ` by ${u.createdByName}` : ''}${u.openingAmount ? ` · opening ₹${inr(u.openingAmount)}` : ''}` : ''}`}
       right={<StatusBadge v={u.status} />} />
   );
 });
 
 export function AdminUsersScreen() {
+  const params = useLocalSearchParams<{ scope?: AccountScope }>();
+  const [scope, setScope] = useState<AccountScope>(params.scope === 'DEMO' ? 'DEMO' : params.scope === 'ALL' ? 'ALL' : 'REAL');
+  return <AdminUsersContent key={scope} scope={scope} onScopeChange={setScope} />;
+}
+
+function AdminUsersContent({ scope, onScopeChange }: { scope: AccountScope; onScopeChange: (scope: AccountScope) => void }) {
   const { me } = useAuth();
   const [q, setQ] = useState('');
   const [role, setRole] = useState<'' | 'TRADER' | 'BROKER' | 'SUPER_ADMIN' | 'DEVELOPER'>('');
   const [status, setStatus] = useState<'' | 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'REJECTED'>('');
   const [create, setCreate] = useState(false);
   const list = useQuery<{ users: { total: number; items: UserRow[] } }>(
-    `query($r:Role,$s:UserStatus,$q:String){ users(role:$r, status:$s, search:$q, limit:100, offset:0){ total items{ ${USER_FIELDS} } } }`,
-    { r: role || undefined, s: status || undefined, q: q.trim() || undefined }, 30000, (me?.role === 'SUPER_ADMIN' && !me.mfaEnabled),
+    `query($r:Role,$s:UserStatus,$q:String,$d:Boolean){ users(role:$r, status:$s, search:$q, isDemo:$d, limit:100, offset:0){ total items{ ${USER_FIELDS} } } }`,
+    { r: role || undefined, s: status || undefined, q: q.trim() || undefined, d: scopeIsDemo(scope) }, 30000, (me?.role === 'SUPER_ADMIN' && !me.mfaEnabled),
   );
   const brokers = useBrokers();
   const name = useCallback((id?: string) => brokers.data?.users.items.find((b) => b.id === id)?.username, [brokers.data]);
@@ -71,6 +78,7 @@ export function AdminUsersScreen() {
   const header = (
     <>
       <PendingDeletions onDeleted={() => void list.refetch()} />
+      <AccountScopeFilter value={scope} onChange={onScopeChange} />
       <SearchBox value={q} onChangeText={setQ} placeholder="Search name or username" />
       <Chips value={status} onChange={setStatus} items={[{ k: '', label: 'All' }, { k: 'PENDING', label: 'Pending' }, { k: 'ACTIVE', label: 'Active' }, { k: 'SUSPENDED', label: 'Suspended' }, { k: 'REJECTED', label: 'Rejected' }]} />
       <Chips value={role} onChange={setRole} items={[{ k: '', label: 'Every role' }, { k: 'TRADER', label: 'Traders' }, { k: 'BROKER', label: 'Brokers' }, { k: 'SUPER_ADMIN', label: 'Admins' }, { k: 'DEVELOPER', label: 'Developers' }]} />
@@ -170,6 +178,7 @@ export function AdminUserScreen({ id }: { id: string }) {
       <ReenableResetTrader user={x} onDone={u.refetch} />
       <PendingDeletions userId={x.id} onDeleted={() => router.back()} />
       {x.rejectionReason && <Notice tone="err">Rejection reason: {x.rejectionReason}</Notice>}
+      <Notice tone={x.isDemo ? 'warn' : 'info'}>{x.isDemo ? 'Demo account. Balances and trades are practice data.' : 'Registered account. The details below belong to this account.'}</Notice>
       <Row>
         <View style={{ width: 52, height: 52, borderRadius: 26, backgroundColor: t.brandSoft, alignItems: 'center', justifyContent: 'center' }}><T v="h3" c="brand">{initials(x.displayName)}</T></View>
         <View style={{ flex: 1, gap: 4 }}><T v="h2">{x.displayName}</T><Row gap={S[2]}><T v="sm" c="text2">{x.username} · {ROLE[x.role]}</T><StatusBadge v={x.status} /></Row></View>

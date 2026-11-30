@@ -23,6 +23,10 @@ import { EodCutService } from '../src/risk/eod-cut.service';
 import { ActivityLogService } from '../src/logging/activity-log.service';
 import { archiveDay, verifyArchive } from '../src/logging/archive';
 import { DbService } from '../src/db/db';
+import { LedgerService } from '../src/ledger/ledger.service';
+import { PasswordService } from '../src/auth/password.service';
+import { journalEntries, ledgerPostings, orders as orderRows, positions as positionRows, users as userRows } from '../src/db/schema';
+import * as tradingWeek from '../src/common/trading-week';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -1061,18 +1065,22 @@ describe('trading consent per session and sign-in audit', () => {
     await expect(pg.query(`DELETE FROM trading_consents`)).rejects.toThrow();
   });
 
-  it('shows sign-in history to the user and a platform-wide login audit to Super Admins only', async () => {
+  it('restricts personal and platform login history to administrators while preserving the audit records', async () => {
     await gql(`mutation{ login(username:"trader.two", password:"Wrong-Password-1x"){ accessToken } }`);
     const t = await freshLogin('trader.two');
-    const mine = await gql(`{ loginHistory(limit:20){ action outcome ip userAgent at detail } }`, {}, { token: t.accessToken });
+    expect(code(await gql(`{ loginHistory(limit:20){ action } }`, {}, { token: t.accessToken }))).toBe('FORBIDDEN');
+    const broker = await adminLogin('broker.one');
+    expect(code(await gql(`{ loginHistory(limit:20){ action } }`, {}, { token: broker.token }))).toBe('FORBIDDEN');
+    expect(code(await gql(`query($u:ID){ loginHistory(userId:$u){ action } }`, { u: t.user.id }, { token: broker.token }))).toBe('FORBIDDEN');
+    const admin = await adminLogin('admin');
+    const mine = await gql(`query($u:ID){ loginHistory(userId:$u,limit:20){ action outcome ip userAgent at detail } }`, { u: t.user.id }, { token: admin.token });
     const actions = mine.data.loginHistory.map((e: any) => `${e.action}:${e.outcome}`);
     expect(actions).toEqual(expect.arrayContaining(['auth.login:SUCCESS', 'auth.login_failed:FAILURE']));
     expect(mine.data.loginHistory[0].ip).toBe('127.0.0.1');
     // another trader can't read it
     const other = await login('trader.one');
-    expect(code(await gql(`query($u:ID){ loginHistory(userId:$u){ action } }`, { u: t.user.id }, { token: other.accessToken }))).toBe('NOT_FOUND');
+    expect(code(await gql(`query($u:ID){ loginHistory(userId:$u){ action } }`, { u: t.user.id }, { token: other.accessToken }))).toBe('FORBIDDEN');
     expect(code(await gql(`{ loginAudit { action } }`, {}, { token: other.accessToken }))).toBe('FORBIDDEN');
-    const admin = await adminLogin('admin');
     const all = await gql(`{ loginAudit(outcome:"FAILURE", limit:50){ action outcome username ip } }`, {}, { token: admin.token });
     expect(all.data.loginAudit.length).toBeGreaterThan(0);
     expect(all.data.loginAudit.every((e: any) => e.outcome === 'FAILURE')).toBe(true);
@@ -1932,6 +1940,69 @@ describe('architecture-specific Android downloads', () => {
   });
 });
 
+
+describe('weekly booked display and demo account separation', () => {
+  it('resets only the displayed Booked week, preserving lifetime P&L, balances, positions and journal history', async () => {
+    const db = app.get(DbService).db, ledger = app.get(LedgerService);
+    const name = `weekly.${randomUUID().slice(0, 8)}`;
+    const [owner] = await db.insert(userRows).values({ username: name, displayName: 'Weekly display fixture', role: 'TRADER', status: 'ACTIVE', passwordHash: await app.get(PasswordService).hash(PW) }).returning();
+    const instrumentId = (await pg.query(`INSERT INTO instruments(symbol,name,exchange,segment,lot_size,ref_price_minor) VALUES($1,'Weekly display instrument','MCX','FUT',1,100000) RETURNING id`, [`WEEK-${randomUUID().slice(0, 8)}`])).rows[0].id;
+    const since = tradingWeek.tradingWeekStart();
+    const cash = await db.transaction(async tx => {
+      const cash = await ledger.cashAccount(tx, owner.id, 'SIMULATED');
+      const funding = await ledger.systemAccount(tx, 'FUNDING_SOURCE', 'SIMULATED');
+      const pnl = await ledger.systemAccount(tx, 'SIM_MARKET_PNL', 'SIMULATED');
+      await ledger.post(tx, { idempotencyKey: randomUUID(), kind: 'OPENING_BALANCE', mode: 'SIMULATED', memo: 'Weekly display funding', postings: [{ accountId: cash, amountMinor: 10000000n }, { accountId: funding, amountMinor: -10000000n }] });
+      // Insert historical evidence; never mutate append-only financial records to move their timestamps.
+      for (const [amountMinor, at] of [[12345n, new Date(since.getTime() - 1)], [-2345n, new Date(since.getTime() + 1)]] as const) {
+        const [order] = await tx.insert(orderRows).values({ userId: owner.id, instrumentId, side: 'SELL', type: 'MARKET', quantity: 1, fillPriceMinor: 100000n, status: 'FILLED', mode: 'SIMULATED', venue: 'SIMULATED', idempotencyKey: randomUUID(), placedById: owner.id, createdAt: at, filledAt: at }).returning();
+        const [journal] = await tx.insert(journalEntries).values({ kind: 'TRADE_PNL', mode: 'SIMULATED', memo: 'Weekly display evidence', idempotencyKey: randomUUID(), refType: 'order', refId: order.id, createdAt: at }).returning();
+        await tx.insert(ledgerPostings).values([{ journalId: journal.id, accountId: cash, amountMinor, createdAt: at }, { journalId: journal.id, accountId: pnl, amountMinor: -amountMinor, createdAt: at }]);
+      }
+      await tx.insert(positionRows).values({ userId: owner.id, instrumentId, mode: 'SIMULATED', netQty: 0, avgPriceMinor: 0n, realizedPnlMinor: 10000n });
+      return cash;
+    });
+    const trader = await freshLogin(name);
+    const query = `{accountSummary{balance realizedPnl weeklyBookedPnl bookedWeekStartedAt fees} positions{netQty realizedPnl weeklyBookedPnl}}`;
+    const before = await gql(query, {}, { token: trader.accessToken });
+    expect(before.errors).toBeUndefined();
+    expect(before.data.accountSummary).toMatchObject({ balance: '100100.00', realizedPnl: '100.00', weeklyBookedPnl: '-23.45', fees: '0.00', bookedWeekStartedAt: since.toISOString() });
+    expect(before.data.positions).toContainEqual({ netQty: 0, realizedPnl: '100.00', weeklyBookedPnl: '-23.45' });
+    const historyBefore = (await pg.query(`SELECT count(*)::int AS n FROM ledger_postings WHERE account_id = $1`, [cash])).rows[0].n;
+    const clock = jest.spyOn(tradingWeek, 'tradingWeekStart').mockReturnValue(new Date(since.getTime() + 7 * 86400000));
+    try {
+      const after = await gql(query, {}, { token: trader.accessToken });
+      expect(after.errors).toBeUndefined();
+      expect(after.data.accountSummary).toMatchObject({ balance: '100100.00', realizedPnl: '100.00', weeklyBookedPnl: '0.00', fees: '0.00' });
+      expect(after.data.positions).toContainEqual({ netQty: 0, realizedPnl: '100.00', weeklyBookedPnl: '0.00' });
+      expect((await pg.query(`SELECT count(*)::int AS n FROM ledger_postings WHERE account_id = $1`, [cash])).rows[0].n).toBe(historyBefore);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('filters Real/Demo/All accounts and payment requests before paging and keeps dashboard totals separate', async () => {
+    const admin = await adminLogin('admin');
+    const prefix = `scope.${randomUUID().slice(0, 8)}`;
+    for (const isDemo of [false, true]) {
+      const [user] = await app.get(DbService).db.insert(userRows).values({ username: `${prefix}.${isDemo ? 'demo' : 'real'}`, displayName: `${prefix} account`, role: 'TRADER', status: 'ACTIVE', isDemo }).returning();
+      await pg.query(`INSERT INTO payment_requests(user_id,type,mode,amount_minor,status,idempotency_key,requested_by_id) VALUES($1,'DEPOSIT','SIMULATED',10000,'REQUESTED',$2,$3)`, [user.id, randomUUID(), admin.id]);
+    }
+    for (const demo of [false, true, null]) {
+      const result = await gql(`query($d:Boolean,$q:String){users(isDemo:$d,search:$q,limit:25){total items{isDemo}} paymentRequests(isDemo:$d,search:$q,limit:25){isDemo}}`, { d: demo, q: prefix }, { token: admin.token });
+      expect(result.errors).toBeUndefined();
+      expect(result.data.users.total).toBe(demo === null ? 2 : 1);
+      expect(result.data.paymentRequests).toHaveLength(demo === null ? 2 : 1);
+      if (demo !== null) expect([...result.data.users.items, ...result.data.paymentRequests].every((r: any) => r.isDemo === demo)).toBe(true);
+      const counts = (await pg.query(`SELECT count(*) FILTER(WHERE NOT is_demo)::int AS real, count(*) FILTER(WHERE is_demo)::int AS demo FROM users WHERE role='TRADER'`)).rows[0];
+      const overview = await gql(`query($d:Boolean){adminOverview(isDemo:$d){traders realTraders demoTraders}}`, { d: demo }, { token: admin.token });
+      expect(overview.errors).toBeUndefined();
+      expect(overview.data.adminOverview).toEqual({ traders: demo === null ? counts.real + counts.demo : demo ? counts.demo : counts.real, realTraders: counts.real, demoTraders: counts.demo });
+    }
+    const page = await gql(`query($q:String){users(isDemo:false,search:$q,limit:1,offset:1){total items{id}}}`, { q: prefix }, { token: admin.token });
+    expect(page.errors).toBeUndefined(); expect(page.data.users).toEqual({ total: 1, items: [] });
+    const overview = await gql(`{adminOverview{traders realTraders}}`, {}, { token: admin.token });
+    expect(overview.data.adminOverview.traders).toBe(overview.data.adminOverview.realTraders);
+  });
+});
 
 describe('Developer administration', () => {
   it('lets a Super Admin create a Developer who signs in without MFA and inherits administration', async () => {

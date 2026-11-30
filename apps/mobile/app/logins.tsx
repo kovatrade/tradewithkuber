@@ -1,16 +1,10 @@
-import { useState } from 'react';
+import { Redirect } from 'expo-router';
 import { useAuth } from '@/auth';
-import { ConsentList, LoginHistoryList } from '@/screens';
-import { Screen, T, Tabs } from '@/ui';
+import { isPlatformAdmin } from '@/roles';
 
+/** Keep old deep links working for administrators; other accounts have no login-history screen. */
 export default function Logins() {
-  const { me } = useAuth();
-  const [tab, setTab] = useState<'in' | 'consent'>('in');
-  return (
-    <Screen back title="Login history">
-      {me?.role === 'TRADER' && <Tabs value={tab} onChange={setTab} items={[{ k: 'in', label: 'Sign-ins' }, { k: 'consent', label: 'Rules accepted' }]} />}
-      <T v="sm" c="text2">{tab === 'in' ? 'Every sign-in and failed attempt on your account, with time, IP address and device. If you don’t recognise one, change your password.' : 'You accept the trading rules each time you sign in. Each acceptance is kept with the time, IP address and device.'}</T>
-      {tab === 'in' ? <LoginHistoryList /> : <ConsentList />}
-    </Screen>
-  );
+  const { me, ready } = useAuth();
+  if (!ready) return null;
+  return <Redirect href={isPlatformAdmin(me?.role) ? '/admin-tools/logins' : '/'} />;
 }

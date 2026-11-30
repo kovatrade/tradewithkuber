@@ -23,7 +23,6 @@ type Side = 'BUY' | 'SELL';
 type OType = 'MARKET' | 'LIMIT' | 'STOP_LOSS';
 interface Inst { id: string; symbol: string; name: string; exchange: string; segment: string; expiry?: string; lotSize: number; tickSize: string; lotClass?: string; lotLabel?: string; category?: string }
 interface Rules { minQty: number; maxQtyPerOrder: number; maxQtyPerInstrument: number; brokeragePerLot?: string; brokeragePerMegaLot?: string; sessions: { exchange: string; isOpen: boolean; message?: string }[] }
-interface Extra { open?: string; close?: string; volume?: string; avgPrice?: string }
 
 /** "GOLD MINI 04 Dec 26": the script name with its expiry, the same as in the watchlist. */
 export const titleOf = (i: { name: string; symbol: string; expiry?: string }) => scriptTitle(i);
@@ -35,9 +34,8 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
   const t = useTheme();
   const inst = useQuery<{ instrument: Inst }>(`query($id:ID!){ instrument(id:$id){ id symbol name exchange segment expiry lotSize tickSize lotClass lotLabel category } }`, { id: instrumentId });
   const rules = useQuery<{ tradingRules: Rules }>(`{ tradingRules { minQty maxQtyPerOrder maxQtyPerInstrument brokeragePerLot brokeragePerMegaLot sessions { exchange isOpen message } } }`, undefined, 15000);
-  const extra = useQuery<{ quotes: Extra[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ open close volume avgPrice } }`, { i: [instrumentId] }, 5000);
   const q = useLiveQuotes([instrumentId])[instrumentId];
-  const x = extra.data?.quotes[0];
+  const x = q;
   const i = inst.data?.instrument;
   const r = rules.data?.tradingRules;
   const [type, setType] = useState<OType>('MARKET');
@@ -56,11 +54,6 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
     `query($id:ID!,$s:OrderSide!,$n:Int!,$l:String,$t:String){orderPreview(instrumentId:$id,side:$s,quantity:$n,limitPrice:$l,triggerPrice:$t){price value brokerage intradayMargin carryForwardMargin}}`,
     { id: instrumentId, s: previewSide, n: Number.isSafeInteger(n) && n > 0 ? n : 1, l: type === 'LIMIT' ? price || undefined : undefined, t: type === 'STOP_LOSS' ? price || undefined : undefined }, closed ? 30000 : 3000, !i || !Number.isSafeInteger(n) || n <= 0 || (type !== 'MARKET' && !price));
   const preview = estimate.data?.orderPreview;
-  // Waiting limit / stop-loss orders on this script: shown here so they can be changed from the position.
-  const pending = useQuery<{ orders: (PendingOrder & { status: string })[] }>(
-    `query($s:[OrderStatus!]){ orders(status:$s, limit:50){ id instrumentId status side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange } } }`, { s: ['OPEN'] }, 5000);
-  const waiting = (pending.data?.orders ?? []).filter((o) => o.instrumentId === instrumentId && o.type !== 'MARKET');
-  const [editing, setEditing] = useState<PendingOrder | null>(null);
 
 
   const qtyErr = !qty ? 'Enter lots' : !Number.isInteger(n) || n <= 0 ? 'Whole lots only' : r && n > r.maxQtyPerOrder ? `Max ${r.maxQtyPerOrder} lots per order` : null;
@@ -78,7 +71,6 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
       setKey(newKey());
       if (o.status === 'REJECTED') { tradeFeedback('reject'); setErr(o.rejectReason ?? 'Rejected'); return; }
       tradeFeedback(o.status === 'FILLED' ? 'fill' : 'placed');
-      void pending.refetch();
       toast(o.status === 'FILLED' ? `${side === 'BUY' ? 'Bought' : 'Sold'} ${n} lot${n > 1 ? 's' : ''} at ₹${inr(o.fillPrice)}` : `${side === 'BUY' ? 'Buy' : 'Sell'} order placed`);
       onClose();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(null); }
@@ -97,8 +89,6 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
   };
   const go = (path: string) => { onClose(); router.push(`${path}&from=${allowAdvanced ? 'positions' : 'watchlist'}` as never); };
 
-  // One sheet at a time: Modify replaces this sheet, and closing it comes back here.
-  if (editing) return <ModifyOrderSheet o={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); void pending.refetch(); }} />;
 
   return (
     <Sheet instrumentTitle visible title={i ? titleOf(i) : '…'} titleNode={i ? <ScriptName i={i} size={20} /> : undefined} sub={i?.lotLabel ? `1 lot = ${i.lotLabel}` : undefined} onClose={onClose}>
@@ -111,19 +101,6 @@ export function QuickTradeSheet({ instrumentId, initialSide, initialQty, allowAd
         <Row gap={S[2]}>{box('SELL')}{box('BUY')}</Row>
       </Spread>
 
-      {waiting.length > 0 && (
-        <View style={{ gap: S[1] }}>
-          <T v="sm" c="text2" w="600">Pending orders</T>
-          {waiting.map((o) => (
-            <Pressable key={o.id} onPress={() => setEditing(o)} accessibilityRole="button" accessibilityLabel={`Modify ${o.type === 'LIMIT' ? 'limit' : 'stop-loss'} order`}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: S[2], borderWidth: StyleSheet.hairlineWidth, borderColor: t.line, borderRadius: R.md, paddingVertical: 8, paddingHorizontal: S[3] }}>
-              <T v="sm" w="700" c={o.side === 'BUY' ? 'pos' : 'neg'}>{o.side}</T>
-              <T v="sm" w="600" style={{ flex: 1 }}>{o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'} · {o.quantity} lot{o.quantity > 1 ? 's' : ''} @ ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</T>
-              <T v="sm" c="brand" w="700">Modify</T>
-            </Pressable>
-          ))}
-        </View>
-      )}
       <Chips fill value={type} onChange={(v) => { setType(v); setPrice(''); }} items={allowAdvanced ? [{ k: 'MARKET', label: 'Market' }, { k: 'LIMIT', label: 'Limit' }, { k: 'STOP_LOSS', label: 'SL-M' }] : [{ k: 'MARKET', label: 'Market' }]} />
       {type === 'STOP_LOSS' && <T v="xs" c="text2">Protects an existing position. LTP activates the stop; execution uses the available bid or ask and can differ from the trigger.</T>}
       <Row style={{ alignItems: 'flex-start' }}>
@@ -265,7 +242,7 @@ const TradeLine = memo(function TradeLine({ o, onPress }: { o: Trade; onPress: (
 });
 
 /**
- * Trade tab: executed and pending trades in one list (no Success / Pending tabs), newest first, with a search box
+ * Trade tab: executed trades only, newest first, with a search box
  * and a filter sheet (date range, exchange, script).
  */
 export function TradeList() {
@@ -275,11 +252,11 @@ export function TradeList() {
   const [q, setQ] = useState('');
   const [f, setF] = useState<TradeFilter>(empty0);
   const [draft, setDraft] = useState<TradeFilter | null>(null);
-  const { data, error, loading, refetch } = useQuery<{ orders: Trade[] }>(`query($s:[OrderStatus!]){ orders(status:$s, limit:300){ ${TRADE_FIELDS} } }`, { s: ['FILLED', 'OPEN'] }, 5000);
+  const { data, error, loading, refetch } = useQuery<{ orders: Trade[] }>(`query($s:[OrderStatus!]){ orders(status:$s, limit:300){ ${TRADE_FIELDS} } }`, { s: ['FILLED'] }, 5000);
   const [open, setOpen] = useState<Trade | null>(null);
   const [repeat, setRepeat] = useState<Trade | null>(null);
   const [modify, setModify] = useState<Trade | null>(null);
-  const all = data?.orders ?? [];
+  const all = (data?.orders ?? []).filter(o => o.status === 'FILLED');
   const exchanges = useMemo(() => [...new Set(all.map((o) => o.instrument?.exchange).filter(Boolean) as string[])].sort(), [all]);
   const scripts = useMemo(() => [...new Set(all.filter((o) => !draft?.exchange || o.instrument?.exchange === draft.exchange).map((o) => shortSymbol(o.instrument?.symbol ?? '')).filter(Boolean))].sort(), [all, draft?.exchange]);
   const list = useMemo(() => all
@@ -305,7 +282,7 @@ export function TradeList() {
     </Row>
   );
   const empty = loading && !data ? <Skeleton /> : error && !data ? <ErrorState error={error} retry={refetch} />
-    : <Empty icon="list" title={all.length ? 'No trades match' : 'No trades yet'}>{all.length ? 'Change the filter or search.' : 'Your executed and pending trades show up here.'}</Empty>;
+    : <Empty icon="list" title={all.length ? 'No trades match' : 'No trades yet'}>{all.length ? 'Change the filter or search.' : 'Executed trades appear here. Waiting orders are in Orders.'}</Empty>;
   return (
     <>
       <VList data={list} keyOf={(o) => o.id} header={top} empty={empty} render={(o) => <TradeLine o={o} onPress={setOpen} />} />

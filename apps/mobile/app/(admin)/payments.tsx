@@ -1,6 +1,8 @@
 import { AdminMfaGate } from '@/admin-screens';
 import { useSoleAdmin } from '@/sole-admin';
 import { useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { AccountScopeFilter, scopeIsDemo, type AccountScope } from '@/account-scope';
 import { View } from 'react-native';
 import { gql } from '@/api';
 import { useAuth } from '@/auth';
@@ -48,6 +50,11 @@ interface P {
   externalRef?: string;
 }
 export default function Approvals() {
+  const params = useLocalSearchParams<{ scope?: AccountScope }>();
+  const [scope, setScope] = useState<AccountScope>(params.scope === 'DEMO' ? 'DEMO' : params.scope === 'ALL' ? 'ALL' : 'REAL');
+  return <ApprovalsContent key={scope} scope={scope} onScopeChange={setScope} />;
+}
+function ApprovalsContent({ scope, onScopeChange }: { scope: AccountScope; onScopeChange: (scope: AccountScope) => void }) {
   const { me } = useAuth();
   const sole = useSoleAdmin();
   const [status, setStatus] = useState('REQUESTED'),
@@ -58,7 +65,7 @@ export default function Approvals() {
     [to, setTo] = useState('');
   const invalidDates = !!from && !!to && from > to;
   const { data, error, loading, refetch } = useQuery<{ paymentRequests: P[] }>(
-    `query($s:[PaymentStatus!],$ty:PaymentType,$q:String,$f:DateTime,$t:DateTime,$o:Int){paymentRequests(status:$s,type:$ty,search:$q,from:$f,to:$t,offset:$o,limit:50){id userId username type mode isDemo amount status createdAt requestedById requestedByName reviewedByName reviewedAt reviewNote journalId externalRef paymentEvidence{${EVIDENCE_FIELDS}}}}`,
+    `query($s:[PaymentStatus!],$ty:PaymentType,$q:String,$f:DateTime,$t:DateTime,$o:Int,$d:Boolean){paymentRequests(status:$s,type:$ty,search:$q,from:$f,to:$t,offset:$o,isDemo:$d,limit:50){id userId username type mode isDemo amount status createdAt requestedById requestedByName reviewedByName reviewedAt reviewNote journalId externalRef paymentEvidence{${EVIDENCE_FIELDS}}}}`,
     {
       s: status ? [status] : undefined,
       ty: type || undefined,
@@ -66,6 +73,7 @@ export default function Approvals() {
       f: from ? new Date(`${from}T00:00:00+05:30`).toISOString() : undefined,
       t: to ? new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86400000).toISOString() : undefined,
       o: page * 50,
+      d: scopeIsDemo(scope),
     },
     10000,
     (me?.role === 'SUPER_ADMIN' && !me.mfaEnabled) || invalidDates,
@@ -101,6 +109,7 @@ export default function Approvals() {
         keyOf={(p) => p.id}
         header={
           <>
+            <AccountScopeFilter value={scope} onChange={onScopeChange} />
             <SearchBox
               value={search}
               onChangeText={(v) => {
@@ -183,7 +192,7 @@ export default function Approvals() {
               setSel(p);
             }}
             label={`View ${p.username}`}
-            title={`${p.username} ? ${p.type === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'}`}
+            title={`${p.username} · ${p.type === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'} · ${p.isDemo ? 'Demo' : 'Real'}`}
             sub={`${when(p.createdAt)} ? ${p.status}${own(p) && p.status === 'REQUESTED' ? ' ? needs another admin' : ''}`}
             right={<T v="num">?{inr(p.amount)}</T>}
           />

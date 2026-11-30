@@ -5,7 +5,7 @@ import { PortfolioSummary, PositionsTable } from '@/components/trading';
 export default function Positions() {
   return (
     <div className="stack home" style={{ gap: 20 }}>
-      <PortfolioSummary compact detail actions={false} title="Available to trade" />
+      <PortfolioSummary compact detail weeklyBooked actions={false} title="Available to trade" />
       <section className="panel"><PositionsTable canTrade /></section>
     </div>
   );

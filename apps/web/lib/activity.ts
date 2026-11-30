@@ -43,7 +43,7 @@ export const LOGIN_LABEL: Record<string, string> = {
   'auth.password_reset_failed': 'Password reset failed', 'auth.concurrent_login_detected': 'Sign-in while already signed in elsewhere', 'auth.force_login': 'Signed in and signed out the other device',
   'auth.session_replaced': 'Signed in; oldest device signed out', 'auth.concurrent_login_blocked': 'Blocked: already signed in elsewhere', 'auth.sessions_revoked_by_admin': 'Signed out by an administrator', 'auth.session_revoked': 'Signed out', 'auth.sessions_revoked_all': 'Signed out other devices', 'auth.password_changed': 'Password changed',
 };
-export interface LoginEvent { seq: string; at: string; action: string; outcome: string; userId?: string; username?: string; role?: string; ip?: string; userAgent?: string; sessionId?: string; requestId?: string; detail?: string }
-export const LOGIN_FIELDS = 'seq at action outcome userId username role ip userAgent sessionId requestId detail';
+export interface LoginEvent { seq: string; at: string; action: string; outcome: string; userId?: string; username?: string; isDemo?: boolean; role?: string; ip?: string; userAgent?: string; sessionId?: string; requestId?: string; detail?: string }
+export const LOGIN_FIELDS = 'seq at action outcome userId username isDemo role ip userAgent sessionId requestId detail';
 export interface ConsentRecord { id: string; userId: string; username?: string; displayName?: string; sessionId: string; termsVersion: string; rules: string[]; acceptedAt: string; ip: string; userAgent?: string; client?: string; requestId?: string }
 export const CONSENT_FIELDS = 'id userId username displayName sessionId termsVersion rules acceptedAt ip userAgent client requestId';

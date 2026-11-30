@@ -8,12 +8,13 @@ import { Chips, Empty, ErrorState, PageHead, Pager, SkeletonRows, Status, Tabs }
 import { inr, when } from '@/lib/format';
 import { useQuery } from '@/lib/hooks';
 import { useAuth } from '@/lib/auth';
+import { AccountScopeFilter, scopeIsDemo, type AccountScope } from '@/components/account-scope';
 
 const SIZE = 25;
 type R = '' | 'BROKER' | 'TRADER' | 'SUPER_ADMIN' | 'DEVELOPER';
 type S = '' | 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'CLOSED' | 'REJECTED';
 
-function Users() {
+function Users({ scope, onScopeChange }: { scope: AccountScope; onScopeChange: (scope: AccountScope) => void }) {
   const { me } = useAuth();
   const sp = useSearchParams();
   const [role, setRole] = useState<R>('');
@@ -22,8 +23,8 @@ function Users() {
   const [page, setPage] = useState(0);
   const [creating, setCreating] = useState(false);
   const { data, loading, error, refetch } = useQuery<{ users: { total: number; items: UserRow[] } }>(
-    `query($r:Role,$s:UserStatus,$q:String,$o:Int){ users(role:$r, status:$s, search:$q, limit:${SIZE}, offset:$o){ total items{ ${USER_FIELDS} } } }`,
-    { r: role || undefined, s: status || undefined, q: search || undefined, o: page * SIZE },
+    `query($r:Role,$s:UserStatus,$q:String,$o:Int,$d:Boolean){ users(role:$r, status:$s, search:$q, isDemo:$d, limit:${SIZE}, offset:$o){ total items{ ${USER_FIELDS} } } }`,
+    { r: role || undefined, s: status || undefined, q: search || undefined, o: page * SIZE, d: scopeIsDemo(scope) },
   );
   const { open, node, brokers } = useUserActions(refetch);
   const brokerName = (id?: string) => brokers.find((b) => b.id === id)?.username;
@@ -34,6 +35,7 @@ function Users() {
         <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon name="plus" size={18} />Create account</button>
       </PageHead>
       <PendingDeletions onDone={refetch} />
+      <AccountScopeFilter value={scope} onChange={onScopeChange} />
       <Tabs label="Account type" value={role} onChange={(v) => { setRole(v); reset(); }} items={[{ v: '', label: 'All' }, { v: 'BROKER', label: 'Brokers' }, { v: 'TRADER', label: 'Traders' }, { v: 'SUPER_ADMIN', label: 'Admins' }, { v: 'DEVELOPER', label: 'Developers' }]} />
       <div className="spread" style={{ margin: '16px 0 12px', gap: 12 }}>
         <div className="input-icon" style={{ flex: '1 1 220px', maxWidth: 320, width: '100%' }}><Icon name="search" size={18} /><input className="input" placeholder="Search name or username" aria-label="Search accounts" value={search} onChange={(e) => { setSearch(e.target.value); reset(); }} /></div>
@@ -49,7 +51,7 @@ function Users() {
                 <thead><tr><th>Account</th><th>Type</th><th>Broker</th><th>Status</th><th>{status === 'PENDING' ? 'Requested' : 'Created'}</th><th className="hide-sm">2-step</th><th className="r">Actions</th></tr></thead>
                 <tbody>{data!.users.items.map((u) => (
                   <tr key={u.id}>
-                    <td className="lead"><Person u={u} href={`/admin/users/${u.id}`} />{u.isDemo && <span className="badge info" style={{ marginTop: 4 }}>Demo</span>}</td>
+                    <td className="lead"><Person u={u} href={`/admin/users/${u.id}`} /></td>
                     <td data-label="Type"><span className="cell-v">{ROLE_LABEL[u.role]}{u.role === 'BROKER' && <span className="sub">{pctLabel(u)}</span>}</span></td>
                     <td data-label="Broker" className={u.role === 'TRADER' ? 't2' : 't2 empty-sm'}>{u.role === 'TRADER' ? (u.brokerName ?? brokerName(u.brokerId) ?? 'No broker') : '—'}</td>
                     <td data-label="Status"><span className="cell-v"><Status value={u.status} />{u.status === 'PENDING' && u.openingAmount && <span className="sub num">Opening ₹{inr(u.openingAmount)}</span>}</span></td>
@@ -71,6 +73,11 @@ function Users() {
   );
 }
 
+function ScopedUsers() {
+  const params = useSearchParams();
+  const [scope, setScope] = useState<AccountScope>(params.get('scope') === 'DEMO' ? 'DEMO' : params.get('scope') === 'ALL' ? 'ALL' : 'REAL');
+  return <Users key={scope} scope={scope} onScopeChange={setScope} />;
+}
 export default function Page() {
-  return <Suspense fallback={<SkeletonRows />}><Users /></Suspense>;
+  return <Suspense fallback={<SkeletonRows />}><ScopedUsers /></Suspense>;
 }

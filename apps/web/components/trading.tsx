@@ -1,6 +1,7 @@
 'use client';
 import { isPlatformAdmin } from '../lib/roles';
 import { quoteMove } from '@/lib/quote-flash';
+import { markPosition, positionPnlTotal, type MarkablePosition } from '@/lib/position-mark';
 import { useSoleAdmin } from '@/lib/sole-admin';
 import { useAuth } from '@/lib/auth';
 import Link from 'next/link';
@@ -88,14 +89,19 @@ export function useLiveQuotes(ids: string[]) {
   useEffect(() => {
     if (!key) return;
     const list = key.split(',').slice(0, 1000);
+    let stopped = false;
+    let fetching = false;
+    const streamRevisions = new Map<string, number>();
 
-    const merge = (rows: Quote[]) => {
-      if (!rows || !rows.length) return;
+    const merge = (rows: Quote[], snapshotRevisions?: Map<string, number>) => {
+      if (stopped || !rows || !rows.length) return;
       setQuotes((prev) => {
         let changed = false;
         const next = { ...prev };
         for (const x of rows) {
+          if (snapshotRevisions && (streamRevisions.get(x.instrumentId) ?? 0) !== (snapshotRevisions.get(x.instrumentId) ?? 0)) continue;
           const cur = prev[x.instrumentId];
+          if (cur?.ts && x.ts && Date.parse(x.ts) < Date.parse(cur.ts)) continue;
           if (
             !cur ||
             cur.ltp !== x.ltp ||
@@ -104,7 +110,9 @@ export function useLiveQuotes(ids: string[]) {
             cur.high !== x.high ||
             cur.low !== x.low ||
             cur.change !== x.change ||
-            cur.changePct !== x.changePct
+            cur.changePct !== x.changePct || cur.ts !== x.ts || cur.source !== x.source ||
+            cur.open !== x.open || cur.close !== x.close || cur.volume !== x.volume || cur.avgPrice !== x.avgPrice ||
+            cur.lowerCircuit !== x.lowerCircuit || cur.upperCircuit !== x.upperCircuit || JSON.stringify(cur.depth) !== JSON.stringify(x.depth)
           ) {
             next[x.instrumentId] = x;
             changed = true;
@@ -115,11 +123,14 @@ export function useLiveQuotes(ids: string[]) {
     };
 
     const fetchAll = () => {
+      if (stopped || fetching) return;
+      fetching = true;
+      const revisions = new Map(streamRevisions);
       gql<{ quotes: Quote[] }>(`query($i:[ID!]!){ quotes(instrumentIds:$i){ ${QUOTE_FIELDS} } }`, { i: list })
         .then((d) => {
-          if (d?.quotes) merge(d.quotes);
+          if (d?.quotes) merge(d.quotes, revisions);
         })
-        .catch(() => undefined);
+        .catch(() => undefined).finally(() => { fetching = false; });
     };
     fetchAll();
     // One request for the whole list; long lists poll less often; no polling while hidden or after a 429.
@@ -132,12 +143,14 @@ export function useLiveQuotes(ids: string[]) {
         { i: chunk },
         (d) => {
           if (d?.quotesUpdated?.length) {
+            for (const quote of d.quotesUpdated) streamRevisions.set(quote.instrumentId, (streamRevisions.get(quote.instrumentId) ?? 0) + 1);
             merge(d.quotesUpdated);
           }
         }
       )
     );
     return () => {
+      stopped = true;
       clearInterval(interval);
       for (const unsub of unsubs) {
         try { unsub(); } catch {}
@@ -187,18 +200,20 @@ function useTick(v?: string, high?: string, low?: string) {
 }
 
 /* ======================================================================= account summary */
-export interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; unrealizedPnl: string; fees: string; deposits: string; withdrawals: string; openPositions: number; openOrders: number }
-export const SUMMARY_Q = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl unrealizedPnl fees deposits withdrawals openPositions openOrders } }`;
+export interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; fees: string; deposits: string; withdrawals: string; openPositions: number; openOrders: number }
+export const SUMMARY_Q = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl fees deposits withdrawals openPositions openOrders } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier}} }`;
 
 export function useSummary(userId?: string) {
-  const query = useQuery<{ accountSummary: Summary }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
+  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[] }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
+  const quotes = useLiveQuotes((query.data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
+  const pnl = query.data ? positionPnlTotal(query.data.positions.map(p => markPosition(p, quotes[p.instrumentId]))) : undefined;
   useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void query.refetch(); }), [userId, query.refetch]);
-  return query;
+  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl } } };
 }
 
 /** Portfolio header: one big number, supporting metrics in a divided strip. */
 /** tiles: the watchlist card (small 'Credit balance' label, bold amount, Positions / Orders and Booked P/L, Deposit and Withdraw). */
-export function PortfolioSummary({ userId, actions, title = 'Available to trade', compact, detail, addScript, tiles }: { userId?: string; actions?: boolean; title?: string; compact?: boolean; detail?: boolean; addScript?: boolean; tiles?: boolean }) {
+export function PortfolioSummary({ userId, actions, title = 'Available to trade', compact, detail, addScript, tiles, weeklyBooked }: { userId?: string; actions?: boolean; title?: string; compact?: boolean; detail?: boolean; addScript?: boolean; tiles?: boolean; weeklyBooked?: boolean }) {
   const { data, loading, error, refetch } = useSummary(userId);
   const [pay, setPay] = useState<'DEPOSIT' | 'WITHDRAWAL' | null>(null);
   const me = useAuth().me;
@@ -240,7 +255,7 @@ export function PortfolioSummary({ userId, actions, title = 'Available to trade'
           <div className="bal-v num"><Private width={8}>₹{inr(c.available)}</Private></div>
           <div className="bal-meta t3 sm">
             <span>Open P&L <span className={`num w6 ${tone(c.unrealizedPnl)}`}>{inr(c.unrealizedPnl, { sign: true })}</span></span>
-            <span>Booked <span className={`num w6 ${tone(c.realizedPnl)}`}>{inr(c.realizedPnl, { sign: true })}</span></span>
+            <span title={weeklyBooked ? 'Since Saturday 00:00 IST. Ledger history is preserved.' : undefined}>{weeklyBooked ? 'Booked this week' : 'Booked'} <span className={`num w6 ${tone(weeklyBooked ? c.weeklyBookedPnl : c.realizedPnl)}`}>{inr(weeklyBooked ? c.weeklyBookedPnl : c.realizedPnl, { sign: true })}</span></span>
             <span>Margin <span className="num"><Private>₹{inr(c.marginUsed)}</Private></span></span>
           </div>
           {detail && (
@@ -993,10 +1008,9 @@ export function OrdersTable({ userId, statuses, canCancel, emptyTitle = 'No orde
 }
 
 /* ======================================================================= positions */
-interface Position { id: string; instrumentId: string; netQty: number; avgPrice: string; realizedPnl: string; unrealizedPnl?: string; ltp?: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; category?: string } }
+interface Position { id: string; instrumentId: string; netQty: number; avgPrice: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl?: string; ltp?: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; category?: string; multiplier?: number } }
 export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade?: boolean }) {
   const toast = useToast();
-  const [pendingEdit, setPendingEdit] = useState<PendingOrder | null>(null);
   const [exitBusy, setExitBusy] = useState<string | null>(null);
   const exitPending = useRef(false);
   const exitKeys = useRef(new Map<string, string>());
@@ -1013,38 +1027,21 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
     } catch (e) { toast((e as Error).message); }
     finally { exitPending.current = false; setExitBusy(null); void refetch(); }
   };
-  const { data, loading, error, refetch } = useQuery<{ positions: Position[]; orders: PendingOrder[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category } } orders(userId:$u,status:[OPEN],limit:300){ id instrumentId side type quantity limitPrice triggerPrice triggeredAt instrument{ symbol name expiry exchange category } } }`, { u: userId }, { pollMs: 3000 });
+  const { data, loading, error, refetch } = useQuery<{ positions: Position[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category multiplier } } }`, { u: userId }, { pollMs: 3000 });
+  const quotes = useLiveQuotes((data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
   useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void refetch(); }), [userId, refetch]);
   if (loading && !data) return <SkeletonRows />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   // Only open positions: once a position is exited it leaves this list (its trades stay in Orders).
-  const open = data!.positions.filter((p) => p.netQty !== 0);
-  if (!open.length && !data!.orders.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Link className="btn btn-sm btn-primary" href="/trader">Explore instruments</Link> : undefined}>A position opens when a buy or sell order is executed. Exited trades are in Orders.</Empty>;
-  const total = open.reduce((a, p) => a + Number(p.unrealizedPnl ?? 0), 0).toFixed(2);
+  const open = data!.positions.filter((p) => p.netQty !== 0).map(p => markPosition(p, quotes[p.instrumentId]));
+  if (!open.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Link className="btn btn-sm btn-primary" href="/trader">Explore instruments</Link> : undefined}>A position opens after execution. Waiting orders and exited trades are in Orders.</Empty>;
+  const total = positionPnlTotal(open);
   // Tapping a position opens the buy / sell ticket (set to exit it), not the instrument page.
   const name = (p: Position) => canTrade
     ? <button type="button" className="linklike" onClick={() => setTrade(p)} title="Buy or sell"><ScriptName i={p.instrument} size="sm" /></button>
     : <ScriptName i={p.instrument} size="sm" />;
   return (
     <>
-      {data!.orders.length > 0 && (
-        <section aria-label="Pending orders" style={{ padding: 16, borderBottom: '1px solid var(--line)' }}>
-          <h3>Pending orders ({data!.orders.length})</h3>
-          <p className="t3 sm">Waiting orders are not open positions. Quantity, P&amp;L and brokerage change only after execution.</p>
-          <div className="list">
-            {data!.orders.map(o => (
-              <div className="list-row" key={o.id}>
-                <div className="grow">
-                  <ScriptName i={o.instrument} size="sm" />
-                  <div className="t3 num">{o.side} {o.quantity} lot{o.quantity === 1 ? '' : 's'} · {o.type === 'LIMIT' ? 'Limit' : o.type === 'STOP_LOSS' ? 'SL-M' : 'Target'} · {o.triggeredAt ? 'Triggered; waiting for price' : 'Pending'}</div>
-                  <div className="t3 num">{o.type === 'LIMIT' ? 'Limit price' : 'Trigger price'} ₹{inr(o.type === 'LIMIT' ? o.limitPrice : o.triggerPrice)}</div>
-                </div>
-                {canTrade && <button type="button" className="btn btn-sm" onClick={() => setPendingEdit(o)}>{o.triggeredAt ? 'Manage' : 'Modify / Cancel'}</button>}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
       {open.length > 0 && <>
       <div className="spread" style={{ padding: '12px 16px', borderBottom: '1px solid var(--line)' }}>
         <span className="t2">Total open P&L</span>
@@ -1066,7 +1063,7 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
       </div>
       <div className="table-wrap only-desk">
         <table className="t">
-          <thead><tr><th>Instrument</th><th className="r">Qty</th><th className="r">Avg · LTP</th><th className="r">Open P&L</th><th className="r hide-sm">Booked</th>{canTrade && <th />}</tr></thead>
+          <thead><tr><th>Instrument</th><th className="r">Qty</th><th className="r">Avg · LTP</th><th className="r">Open P&L</th><th className="r hide-sm" title="Since Saturday 00:00 IST">Booked this week</th>{canTrade && <th />}</tr></thead>
           <tbody>
             {open.map((p) => (
               <tr key={p.id}>
@@ -1077,7 +1074,7 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
                 <td className={`r num w6 ${p.netQty > 0 ? 'pos' : p.netQty < 0 ? 'neg' : 'flat'}`}>{p.netQty}</td>
                 <td className="r"><div className="quote-cell"><span className="num">₹{inr(p.avgPrice)}</span><span className="sub num">LTP ₹{inr(p.ltp)}</span></div></td>
                 <td className={`r num w6 ${tone(p.unrealizedPnl)}`}>{inr(p.unrealizedPnl, { sign: true })}</td>
-                <td className={`r num hide-sm ${tone(p.realizedPnl)}`}>{inr(p.realizedPnl, { sign: true })}</td>
+                <td className={`r num hide-sm ${tone(p.weeklyBookedPnl)}`}>{inr(p.weeklyBookedPnl, { sign: true })}</td>
                 {canTrade && <td className="r">{p.netQty !== 0 && <button className="btn btn-sm" disabled={!!exitBusy} onClick={() => void exit(p)}>{exitBusy === p.id ? 'Exiting...' : 'Exit'}</button>}</td>}
               </tr>
             ))}
@@ -1085,7 +1082,6 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
         </table>
       </div>
       </>}
-      {pendingEdit && <ModifyOrderDialog o={pendingEdit} onClose={() => setPendingEdit(null)} onDone={() => { setPendingEdit(null); void refetch(); }} />}
       {trade && <PositionTradeDialog instrumentId={trade.instrumentId} side={trade.netQty > 0 ? 'SELL' : 'BUY'} qty={String(Math.abs(trade.netQty))} onClose={() => { setTrade(null); void refetch(); }} />}
     </>
   );

@@ -2,9 +2,13 @@ import { priceMultiplier } from './instrument-meta';
 import { isPlatformAdmin } from '../common/roles';
 import { accountText } from '../common/account-text';
 import { IsEnum, IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
-import { sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
+import { journalEntries, ledgerAccounts, ledgerPostings, orders } from '../db/schema';
+import { tradingWeekStart } from '../common/trading-week';
+import { afterWipeFor } from '../wipe/visibility';
 import { RX } from '../common/validation';
-import { Args, Context, Field, ID, InputType, Int, Mutation, Parent, Query, ResolveField, Resolver, Subscription } from '@nestjs/graphql';
+import { Args, Context, Field, ID, Info, InputType, Int, Mutation, Parent, Query, ResolveField, Resolver, Subscription } from '@nestjs/graphql';
+import type { GraphQLResolveInfo, SelectionSetNode } from 'graphql';
 import type { Actor, GqlContext } from '../common/context';
 import { Ctx, CurrentActor } from '../common/context';
 import { badInput, unauthenticated } from '../common/errors';
@@ -51,6 +55,24 @@ function parsePrice(s?: string) {
   } catch {
     throw badInput('Invalid price.');
   }
+}
+
+/** Avoid a history aggregation when a live-price snapshot did not request booked values. */
+function selectsWeeklyBooked(info?: GraphQLResolveInfo): boolean {
+  if (!info) return true;
+  const pending: SelectionSetNode[] = info.fieldNodes.flatMap(node => node.selectionSet ? [node.selectionSet] : []);
+  const visited = new Set<string>();
+  while (pending.length) for (const node of pending.pop()!.selections) {
+    if (node.kind === 'Field' && node.name.value === 'weeklyBookedPnl') return true;
+    if (node.kind === 'FragmentSpread') {
+      if (!visited.has(node.name.value)) {
+        visited.add(node.name.value);
+        const fragment = info.fragments[node.name.value];
+        if (fragment) pending.push(fragment.selectionSet);
+      }
+    } else if (node.selectionSet) pending.push(node.selectionSet);
+  }
+  return false;
 }
 
 @Resolver(() => Order)
@@ -208,11 +230,24 @@ export class TradingResolver {
   }
 
   @Query(() => [Position])
-  async positions(@CurrentActor() a: Actor, @Ctx() c: GqlContext, @Args('userId', { type: () => ID, nullable: true }) userId?: string): Promise<Position[]> {
+  async positions(@CurrentActor() a: Actor, @Ctx() c: GqlContext, @Args('userId', { type: () => ID, nullable: true }) userId?: string, @Info() info?: GraphQLResolveInfo): Promise<Position[]> {
     const rows = await this.orderSvc.listPositions(a, userId ?? a.userId, c.ip);
+    const target = userId ?? a.userId;
+    const weekly = rows.length && selectsWeeklyBooked(info) ? await this.dbs.db.select({ instrumentId: orders.instrumentId,
+      amount: sql<string>`COALESCE(SUM(${ledgerPostings.amountMinor}),0)::text` })
+      .from(ledgerPostings).innerJoin(journalEntries, eq(journalEntries.id, ledgerPostings.journalId))
+      .innerJoin(ledgerAccounts, eq(ledgerAccounts.id, ledgerPostings.accountId))
+      .innerJoin(orders, eq(orders.id, journalEntries.refId))
+      .where(and(eq(orders.userId, target), eq(orders.mode, rows[0].mode), eq(ledgerAccounts.ownerId, target),
+        eq(ledgerAccounts.type, 'TRADER_CASH'), eq(ledgerAccounts.mode, rows[0].mode),
+        eq(journalEntries.kind, 'TRADE_PNL'), eq(journalEntries.refType, 'order'),
+        gte(ledgerPostings.createdAt, tradingWeekStart()), afterWipeFor(a, ledgerPostings.createdAt, target)))
+      .groupBy(orders.instrumentId) : [];
+    const booked = new Map(weekly.map(r => [r.instrumentId, r.amount]));
     return rows.map((p) => {
       const q = this.market.quote(p.instrumentId);
-      const mark = q ? (p.netQty > 0 ? q.bidMinor : q.askMinor) : undefined;
+      const touch = q ? (p.netQty > 0 ? q.bidMinor : q.askMinor) : undefined;
+      const mark = touch !== undefined && touch > 0n ? touch : q && q.ltpMinor > 0n ? q.ltpMinor : undefined;
       const inst = this.market.instrument(p.instrumentId);
       return {
         id: p.id,
@@ -221,6 +256,7 @@ export class TradingResolver {
         netQty: p.netQty,
         avgPrice: formatMoney(p.avgPriceMinor),
         realizedPnl: formatMoney(p.realizedPnlMinor),
+        weeklyBookedPnl: formatMoney(BigInt(booked.get(p.instrumentId) ?? '0')),
         unrealizedPnl: mark !== undefined && p.netQty !== 0 ? formatMoney((mark - p.avgPriceMinor) * BigInt(p.netQty) * BigInt(priceMultiplier(inst?.exchange, inst?.symbol))) : '0.00',
         ltp: q ? formatMoney(q.ltpMinor) : undefined,
         carriedForward: p.netQty !== 0 && p.cfDate === istDay(),
@@ -253,6 +289,8 @@ export class TradingResolver {
       deposits: m(s.depositsMinor)!,
       withdrawals: m(s.withdrawalsMinor)!,
       realizedPnl: m(s.realizedPnlMinor)!,
+      weeklyBookedPnl: m(s.weeklyBookedPnlMinor)!,
+      bookedWeekStartedAt: s.bookedWeekStartedAt,
       unrealizedPnl: m(s.unrealizedPnlMinor)!,
       fees: m(s.feesMinor)!,
       openPositions: s.openPositions,
