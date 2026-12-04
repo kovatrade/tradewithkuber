@@ -3,7 +3,7 @@
     "name": "The K",
     "slug": "kovatrade",
     "scheme": "tradedesk",
-    "version": "0.2.0",
+    "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
@@ -13,7 +13,48 @@
       "config": {
         "usesNonExemptEncryption": false
       },
-      "buildNumber": "1"
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryUsageDescription": "The K opens your photos only when you choose a payment screenshot to attach to a deposit request.",
+        "NSCameraUsageDescription": "The K uses the camera only if you choose to photograph a payment receipt to attach to a deposit request.",
+        "NSMicrophoneUsageDescription": "The K does not record audio. This permission is never requested; it is listed only because the sound-alert library includes recording support.",
+        "NSFaceIDUsageDescription": "Allow The K to use Face ID to unlock your account."
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1",
+              "0A2A.1",
+              "3B52.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategorySystemBootTime",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "35F9.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryDiskSpace",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "E174.1",
+              "85F4.1"
+            ]
+          }
+        ]
+      }
     },
     "android": {
       "package": "com.techrover.tradedesk",
@@ -32,13 +73,13 @@
       [
         "expo-secure-store",
         {
-          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock your account."
+          "faceIDPermission": "Allow The K to use Face ID to unlock your account."
         }
       ],
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID to unlock your account."
+          "faceIDPermission": "Allow The K to use Face ID to unlock your account."
         }
       ],
       [
@@ -57,13 +98,22 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow $(PRODUCT_NAME) to open your photos so you can attach a payment screenshot.",
-          "cameraPermission": false,
-          "microphonePermission": false
+          "photosPermission": "The K opens your photos only when you choose a payment screenshot to attach to a deposit request.",
+          "cameraPermission": "The K uses the camera only if you choose to photograph a payment receipt to attach to a deposit request.",
+          "microphonePermission": "The K does not record audio. This permission is never requested; it is listed only because the sound-alert library includes recording support."
         }
       ],
       "expo-sharing",
-      "expo-build-properties"
+      "expo-build-properties",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "The K does not record audio. This permission is never requested; it is listed only because the sound-alert library includes recording support.",
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": false
