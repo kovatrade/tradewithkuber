@@ -13,7 +13,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function Privacy() {
   const { name } = await getSiteName();
   return (
-    <LegalPage title="Privacy policy" updated="15 November 2026">
+    <LegalPage title="Privacy policy" updated="9 December 2026">
       <p>This policy explains what {name} collects through this website and the practice app, why, and how it is protected.</p>
       <h2>What we collect</h2>
       <ul>
@@ -31,7 +31,7 @@ export default async function Privacy() {
       <h2>How it is protected</h2>
       <p>Mobile numbers and email addresses are stored encrypted. Access is limited to staff who need it, and staff actions are logged.</p>
       <h2>Your choices</h2>
-      <p>You can ask us to stop contacting you, or to correct or delete your call-back request, through the <Link href="/contact">Contact</Link> page. Practice account holders can request an account reset from the app’s Settings.</p>
+      <p>You can ask us to stop contacting you, or to correct or delete your call-back request, through the <Link href="/contact">Contact</Link> page. Practice account holders can request an account reset from the app’s Settings, or delete their account at any time with Settings → Delete my account. Deleting closes the account and signs out every device at once; order and transaction records are kept only for the period the law and our record-keeping policy require, and other personal details are erased.</p>
       <h2>Changes</h2>
       <p>If this policy changes, the new version is posted on this page with a new date.</p>
     </LegalPage>

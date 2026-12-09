@@ -11,7 +11,7 @@ import { AuditService } from '../audit/audit.service';
 import { ConfigService } from '../config-mgmt/config.service';
 import { env } from '../config/env';
 import { DbService, type Tx } from '../db/db';
-import { deviceCredentials, firebasePhoneUses, otpChallenges, sessions, users, type UserRow } from '../db/schema';
+import { deviceCredentials, firebasePhoneUses, orders, otpChallenges, sessions, users, type UserRow } from '../db/schema';
 import { FirebaseService } from '../firebase/firebase.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -562,6 +562,32 @@ export class AuthService {
       await this.audit.record(tx, { actor, action: 'auth.password_changed', entityType: 'user', entityId: u.id, outcome: 'SUCCESS', ip });
     });
     return true;
+  }
+
+  /**
+   * A trader closes and deletes their own account from the app (App Store guideline 5.1.1(v)).
+   * Sign-in stops at once: the account is CLOSED, every session and device is signed out and waiting
+   * orders are cancelled. Ledger, order and audit records are kept as the record-keeping policy requires;
+   * staff are notified to erase personal details that are not needed for those records.
+   */
+  async deleteMyAccount(actor: Actor, password: string | null | undefined, confirm: string, ip: string) {
+    if ((confirm ?? '').trim().toUpperCase() !== 'DELETE') throw badInput('Type DELETE to confirm.');
+    return this.dbs.serializable(async (tx) => {
+      const [u] = await tx.select().from(users).where(eq(users.id, actor.userId)).for('update');
+      if (!u) throw notFound('Account');
+      if (u.role !== 'TRADER') throw badInput('Staff accounts are closed by an administrator. Please contact support.');
+      if (u.passwordHash && !(password && (await this.passwords.verify(u.passwordHash, password)))) throw badInput('Password is incorrect.');
+      await tx.update(users).set({ status: 'CLOSED', updatedAt: new Date() }).where(eq(users.id, u.id));
+      await tx.update(sessions).set({ revokedAt: new Date(), revokedReason: 'account_closed' }).where(and(eq(sessions.userId, u.id), isNull(sessions.revokedAt)));
+      await tx.update(deviceCredentials).set({ revokedAt: new Date(), revokedReason: 'account_closed' }).where(and(eq(deviceCredentials.userId, u.id), isNull(deviceCredentials.revokedAt)));
+      await tx.update(orders).set({ status: 'CANCELLED', updatedAt: new Date() }).where(and(eq(orders.userId, u.id), eq(orders.status, 'OPEN')));
+      const staff = await tx.select({ id: users.id }).from(users).where(and(inArray(users.role, ['SUPER_ADMIN', 'DEVELOPER']), eq(users.status, 'ACTIVE')));
+      for (const id of new Set([...(u.brokerId ? [u.brokerId] : []), ...staff.map((s) => s.id)])) {
+        await this.notifications.notify(tx, id, 'account.deletion_requested', 'Account deletion requested', `${u.username} deleted their account in the app. It is closed; erase personal details that the record-keeping policy does not require.`);
+      }
+      await this.audit.record(tx, { actor, action: 'user.self_deleted', entityType: 'user', entityId: u.id, outcome: 'SUCCESS', ip, metadata: { from: u.status } });
+      return true;
+    });
   }
 
   listSessions(userId: string) {
