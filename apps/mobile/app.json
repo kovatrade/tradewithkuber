@@ -13,7 +13,6 @@
       "config": {
         "usesNonExemptEncryption": false
       },
-      "buildNumber": "1",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSPhotoLibraryUsageDescription": "The K opens your photos only when you choose a payment screenshot to attach to a deposit request.",

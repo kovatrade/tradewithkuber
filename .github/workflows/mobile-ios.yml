@@ -3,7 +3,7 @@
 #
 # One-time setup (see docs/ios-eas-build.md):
 #   - Repository secret EXPO_TOKEN: expo.dev → Account settings → Access tokens.
-#   - Repository variable IOS_ASC_APP_ID: the numeric "Apple ID" of the app in App Store Connect → App Information.
+#   - The App Store Connect app ID is saved in apps/mobile/eas.json (submit.production.ios.ascAppId).
 #   - Signing certificate, provisioning profile and an App Store Connect API key stored on EAS once with
 #     `npx eas-cli credentials -p ios` on a computer (needs your Apple login, so it cannot run here).
 #   - EAS environment variable GOOGLE_SERVICES_PLIST (file) in the production environment.
@@ -32,18 +32,11 @@ jobs:
       - name: Check setup
         run: |
           if [ -z "$EXPO_TOKEN" ]; then echo "::error::Missing repository secret EXPO_TOKEN (expo.dev → Account settings → Access tokens)."; exit 1; fi
-          if [ "${{ inputs.submit }}" = "true" ] && ! printf '%s' "${{ vars.IOS_ASC_APP_ID }}" | grep -Eq '^[0-9]+$'; then
-            echo "::error::Set the repository variable IOS_ASC_APP_ID to the numeric Apple ID from App Store Connect → App Information."; exit 1
-          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: apps/mobile/package-lock.json }
       - run: npm ci
       - run: npm run typecheck
-      - name: Point TestFlight upload at the App Store Connect app
-        if: inputs.submit
-        env: { ASC_APP_ID: '${{ vars.IOS_ASC_APP_ID }}' }
-        run: node -e "const f='eas.json',fs=require('fs'),c=JSON.parse(fs.readFileSync(f));c.submit.production.ios.ascAppId=process.env.ASC_APP_ID;fs.writeFileSync(f,JSON.stringify(c,null,2))"
       - name: Build on EAS
         run: $EAS build --platform ios --profile production --non-interactive --wait --json > build.json && node -e "const b=require('./build.json')[0];console.log('Build',b.id,b.status,b.artifacts&&b.artifacts.buildUrl||'')"
       - name: Upload to TestFlight
