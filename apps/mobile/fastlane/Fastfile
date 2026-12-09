@@ -1,0 +1,26 @@
+# TestFlight tester helpers. Run from apps/mobile on a Mac with fastlane installed.
+# Each lane asks for the Apple ID password and 2FA code in the terminal; nothing is stored in the repo.
+default_platform(:ios)
+APPLE_ID = ENV['APPLE_ID'] || 'snehasoni201819@gmail.com'
+BUNDLE_ID = 'com.techrover.tradedesk'
+
+platform :ios do
+  # fastlane invite email:someone@example.com first:Yogesh last:Soni
+  lane :invite do |o|
+    UI.user_error!('Pass email:, first: and last:') unless o[:email] && o[:first] && o[:last]
+    Spaceship::ConnectAPI.login(APPLE_ID, use_portal: false, use_tunes: true)
+    if Spaceship::ConnectAPI::User.all(filter: { username: o[:email] }).first
+      UI.success("#{o[:email]} is already on the App Store Connect team.")
+    elsif Spaceship::ConnectAPI::UserInvitation.all(filter: { email: o[:email] }).first
+      UI.important("#{o[:email]} already has a pending invitation. Ask them to open Apple's email (check Spam) and accept it.")
+    else
+      Spaceship::ConnectAPI::UserInvitation.create(
+        email: o[:email], first_name: o[:first], last_name: o[:last],
+        roles: ['DEVELOPER'], provisioning_allowed: false, all_apps_visible: true
+      )
+      UI.success("Invitation sent to #{o[:email]}. They must open Apple's email and accept it.")
+    end
+  end
+
+  # After they accept: fastlane pilot add someone@example.com -g "Team (Expo)"
+end

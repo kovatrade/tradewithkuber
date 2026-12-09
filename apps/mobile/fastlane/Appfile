@@ -1,0 +1,2 @@
+app_identifier('com.techrover.tradedesk')
+apple_id(ENV['APPLE_ID'] || 'snehasoni201819@gmail.com')

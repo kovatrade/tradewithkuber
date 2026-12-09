@@ -1007,6 +1007,7 @@ export function ProfileView() {
   const [mfa, setMfa] = useState(false);
   const [others, setOthers] = useState(false);
   const [terms, setTerms] = useState(false);
+  const [del, setDel] = useState(false);
   const role = me?.role === 'DEVELOPER' ? 'Developer' : isPlatformAdmin(me?.role) ? 'Super Admin' : me?.role === 'BROKER' ? 'Broker' : 'Trader';
   const Item = ({ icon, label, sub, onPress }: { icon: import('./icons').IconName; label: string; sub?: string; onPress?: () => void }) => (
     <ListRow onPress={onPress} label={label} left={<IconMark icon={icon} />} title={label} sub={sub} right={onPress ? <Icon name="chevronRight" size={18} color={t.text3} /> : undefined} />
@@ -1050,8 +1051,10 @@ export function ProfileView() {
         ))}
       </Section>}
       <Button kind="danger" icon="logout" title="Sign out" size="lg" onPress={() => void signOut()} />
+      {me?.role === 'TRADER' && <Button kind="ghost" title="Delete my account" onPress={() => setDel(true)} />}
       <T v="xs" style={{ textAlign: 'center' }}>{settings?.appName ?? 'The K'} app {APP_VERSION} · API {settings?.apiVersion ?? '—'}</T>
       {pw && <ChangePassword onClose={() => setPw(false)} />}
+      {del && <DeleteAccount onClose={() => setDel(false)} onDeleted={() => { setDel(false); void signOut(); }} />}
       {mfa && <MfaSetupSheet onClose={() => setMfa(false)} />}
       <Sheet visible={others} title="Sign out other devices?" sub="Everyone signed in as you, except on this phone, will need to sign in again." onClose={() => setOthers(false)}>
         <Row>
@@ -1117,6 +1120,31 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
         try { await gql(`mutation($c:String!,$n:String!){ changePassword(currentPassword:$c, newPassword:$n) }`, { c: cur, n: next }); toast('Password changed'); onClose(); }
         catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
       }} />
+    </Sheet>
+  );
+}
+
+/** Trader deletes their own account: closed at once and signed out everywhere (App Store requirement). */
+function DeleteAccount({ onClose, onDeleted }: { onClose: () => void; onDeleted: () => void }) {
+  const [pass, setPass] = useState('');
+  const [word, setWord] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const ready = word.trim().toUpperCase() === 'DELETE';
+  return (
+    <Sheet visible title="Delete your account?" sub="Your account is closed and every device is signed out. Waiting orders are cancelled. This cannot be undone." onClose={onClose}>
+      <Notice tone="warn">Transaction and order records are kept for the period the law and our policy require. Other personal details are erased.</Notice>
+      <Field label="Password" secureTextEntry value={pass} onChangeText={setPass} textContentType="password" hint="Leave empty if you sign in without a password" />
+      <Field label='Type DELETE to confirm' value={word} onChangeText={setWord} autoCapitalize="characters" />
+      {err && <Notice tone="err">{err}</Notice>}
+      <Row>
+        <Button block title="Keep account" onPress={onClose} />
+        <Button block kind="sell" title="Delete account" busy={busy} disabled={!ready} onPress={async () => {
+          setBusy(true); setErr(null);
+          try { await gql(`mutation($c:String!,$p:String){ deleteMyAccount(confirm:$c, password:$p) }`, { c: word, p: pass || null }); toast('Your account has been deleted'); onDeleted(); }
+          catch (e) { setErr((e as Error).message); setBusy(false); }
+        }} />
+      </Row>
     </Sheet>
   );
 }

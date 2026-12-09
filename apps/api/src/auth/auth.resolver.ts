@@ -329,6 +329,12 @@ export class AuthResolver {
     return this.auth.changePassword(a, cur, next, c.ip);
   }
 
+  @Throttle({ default: { limit: lim(5), ttl: 60_000 } })
+  @Mutation(() => Boolean, { description: 'Trader closes and deletes their own account. confirm must be "DELETE"; password is required when the account has one.' })
+  deleteMyAccount(@CurrentActor() a: Actor, @Args('confirm') confirm: string, @Args('password', { nullable: true }) password: string, @Ctx() c: GqlContext) {
+    return this.auth.deleteMyAccount(a, password, confirm, c.ip);
+  }
+
   @AllowWithoutMfa()
   @Mutation(() => Boolean)
   acceptTerms(@CurrentActor() a: Actor, @Ctx() c: GqlContext) {

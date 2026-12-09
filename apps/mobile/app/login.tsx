@@ -105,6 +105,7 @@ export default function Login() {
               {err && <Notice tone="err">{err}</Notice>}
           {locked && <Notice tone="warn">Sign-in is locked. You can retry in {clock}.</Notice>}
               <Button kind="primary" size="lg" title="Sign in" busy={busy} disabled={!u || !p} onPress={go} />
+              <T v="xs" style={{ textAlign: 'center' }}>Paper-trading platform. Orders are simulated and never sent to an exchange.</T>
               <View style={{ alignItems: 'flex-end', marginTop: -S[2] }}><Button kind="ghost" size="sm" title="Forgot password?" onPress={() => router.push('/forgot')} /></View>
               <Row><View style={{ flex: 1 }}><Divider /></View><T v="xs">or</T><View style={{ flex: 1 }}><Divider /></View></Row>
               <Row gap={S[3]}>

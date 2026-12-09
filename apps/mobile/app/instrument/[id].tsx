@@ -208,7 +208,6 @@ function QtyChip({ text, onPress, tone }: { text: string; onPress?: () => void; 
 }
 
 function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }: { allowAdvanced: boolean; i: I; q?: { bid?: string; ask?: string; ltp: string }; side: Side; setSide: (s: Side) => void; initialQty: string; onClose: () => void }) {
-  const demo = useAuth().me?.isDemo === true;
   const t = useTheme();
   const priv = usePrivate();
   const rules = useQuery<{ tradingRules: Rules }>(`{ tradingRules { minQty maxQtyPerOrder maxQtyPerInstrument brokeragePerLot brokeragePerMegaLot sessions { exchange open close isOpen message } } }`, undefined, 15000);
@@ -314,13 +313,13 @@ function OrderSheet({ allowAdvanced, i, q, side, setSide, initialQty, onClose }:
             setErr(null);
             setReview(true);
           }} />
-          {demo && <T v="xs" style={{ textAlign: 'center' }}>Simulated order. Never sent to an exchange.</T>}
+          <T v="xs" style={{ textAlign: 'center' }}>Paper trading: simulated order, never sent to an exchange.</T>
         </>
       ) : preview && (
         <>
           <Row gap={S[2]}><Badge text={side === 'BUY' ? 'Buy' : 'Sell'} tone={side === 'BUY' ? 'ok' : 'bad'} /><View style={{ flex: 1, minWidth: 0 }}><ScriptName i={i} /></View></Row>
           <Lines lines={[['Order type', TYPE_LABEL[type]], ['Quantity', n], [type === 'MARKET' ? 'Estimated price' : type === 'LIMIT' ? 'Limit price' : 'Trigger (LTP)', `₹${inr(preview.price)}`], ['Order value', `₹${inr(preview.value)}`], ['Intraday margin', `₹${inr(preview.intradayMargin)}`], ['C/F margin', `₹${inr(preview.carryForwardMargin)}`]]} />
-          {type === 'MARKET' && <Notice>{demo ? 'Market orders execute at the best simulated price, which can differ slightly from the estimate.' : 'Market orders execute at the best available price, which can differ slightly from the estimate.'}</Notice>}
+          {type === 'MARKET' && <Notice>Market orders execute at the best simulated price, which can differ slightly from the estimate.</Notice>}
           {isTrig(type) && <Notice>When triggered, this order executes at the available bid or ask. The fill price may be worse than the trigger, especially after a price gap.</Notice>}
           {session?.isOpen === false ? <Notice tone="warn">{session.message}</Notice> : err && <Notice tone="err">{err}</Notice>}
           <Row>

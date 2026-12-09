@@ -1795,6 +1795,49 @@ describe('course website', () => {
   });
 });
 
+describe('trader deletes their own account (App Store 5.1.1(v))', () => {
+  it('closes the account, signs out every device, cancels waiting orders, keeps records and tells staff', async () => {
+    const admin = await adminLogin('admin');
+    const created = await gql(`mutation($i:CreateUserInput!){ createUser(input:$i){ id } }`, { i: { username: 'trader.leaving', displayName: 'Leaving Trader', phone: '9898000177', role: 'TRADER', tempPassword: PW, openingAmount: '50000', payment: fundEvidence() } }, { token: admin.token });
+    const uid = created.data.createUser.id;
+    await gql(`mutation($u:ID!){ approveUser(userId:$u){ status } }`, { u: uid }, { token: admin.token, stepUp: await stepUp(admin.token, 'admin') });
+    const t = await freshLogin('trader.leaving');
+    await acceptConsent(t.accessToken);
+    const other = await freshLogin('trader.leaving');
+    const tok = { token: t.accessToken };
+    const DEL = `mutation($c:String!,$p:String){ deleteMyAccount(confirm:$c, password:$p) }`;
+
+    // A waiting limit order (well below the market) that must be cancelled.
+    const PLACE = `mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id status rejectReason } }`;
+    const inst = (await pg.query(`SELECT id FROM instruments WHERE symbol = 'ABB26NOVFUT'`)).rows[0].id;
+    app.get(MarketDataService).setPrice(inst, 1000000n);
+    const lim = '9000.00';
+    const placed = await gql(PLACE, { i: { instrumentId: inst, side: 'BUY', type: 'LIMIT', quantity: 1, limitPrice: lim, idempotencyKey: randomUUID() } }, tok);
+    expect(placed.data.placeOrder.status).toBe('OPEN');
+
+    // Wrong confirmation word or password changes nothing.
+    expect((await gql(DEL, { c: 'delete me', p: PW }, tok)).errors?.[0].message).toMatch(/Type DELETE/);
+    expect((await gql(DEL, { c: 'DELETE', p: 'wrong-password' }, tok)).errors?.[0].message).toMatch(/Password is incorrect/);
+    expect((await pg.query(`SELECT status FROM users WHERE id = $1`, [uid])).rows[0].status).toBe('ACTIVE');
+
+    // Staff cannot delete themselves here.
+    expect((await gql(DEL, { c: 'DELETE', p: PW }, { token: admin.token })).errors?.[0].message).toMatch(/Staff accounts/);
+
+    expect((await gql(DEL, { c: 'delete', p: PW }, tok)).data.deleteMyAccount).toBe(true);
+    expect((await pg.query(`SELECT status FROM users WHERE id = $1`, [uid])).rows[0].status).toBe('CLOSED');
+    expect((await pg.query(`SELECT count(*)::int AS n FROM sessions WHERE user_id = $1 AND revoked_at IS NULL`, [uid])).rows[0].n).toBe(0);
+    expect((await pg.query(`SELECT count(*)::int AS n FROM orders WHERE user_id = $1 AND status = 'OPEN'`, [uid])).rows[0].n).toBe(0);
+    expect((await pg.query(`SELECT count(*)::int AS n FROM orders WHERE user_id = $1`, [uid])).rows[0].n).toBe(1); // records are kept
+    expect((await pg.query(`SELECT count(*)::int AS n FROM audit_events WHERE entity_id = $1 AND action = 'user.self_deleted'`, [uid])).rows[0].n).toBe(1);
+    expect((await pg.query(`SELECT count(*)::int AS n FROM notifications WHERE kind = 'account.deletion_requested'`)).rows[0].n).toBeGreaterThan(0);
+
+    // Both devices are signed out, and the password no longer signs in.
+    expect(code(await gql(`{ me { id } }`, {}, tok))).toBe('UNAUTHENTICATED');
+    expect(code(await gql(`{ me { id } }`, {}, { token: other.accessToken }))).toBe('UNAUTHENTICATED');
+    await expect(freshLogin('trader.leaving')).rejects.toThrow();
+  });
+});
+
 describe('wipe out', () => {
   const PLACE = `mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id status } }`;
   let instrumentId: string;
