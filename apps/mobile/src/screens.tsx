@@ -9,7 +9,7 @@ import { Animated, Easing, Linking, PanResponder, Pressable, ScrollView, StyleSh
 import Svg, { Path } from 'react-native-svg';
 import { API_URL, gql, newKey, subscribe } from './api';
 import { useActive } from './active';
-import { markPosition, positionPnlTotal, type MarkablePosition } from './position-mark';
+import { lessEntryBrokerage, markPosition, positionPnlTotal, type FeeRates, type MarkablePosition } from './position-mark';
 import { createQuoteCache } from './quote-cache';
 import { NUM_SCALE, tradeFeedback, usePrefs, usePrivate } from './prefs';
 import { useSplashActive } from './splash';
@@ -248,12 +248,13 @@ export function SearchView({ addMode, listIndex = 0 }: { addMode?: boolean; list
 
 /** Bell with unread count, used in headers; the theme switch sits beside it. */
 export function BellButton() {
-  const { data } = useQuery<{ unreadNotificationCount: number }>(`{ unreadNotificationCount }`, undefined, 30_000);
+  const demo = useAuth().me?.isDemo === true;
+  const { data } = useQuery<{ unreadNotificationCount: number }>(`{ unreadNotificationCount }`, undefined, 30_000, demo);
   const n = data?.unreadNotificationCount ?? 0;
   return (
     <>
       <ThemeButton />
-      <IconButton icon="bell" label={`Notifications${n ? `, ${n} unread` : ''}`} badge={n} onPress={() => router.push('/notifications')} />
+      {!demo && <IconButton icon="bell" label={`Notifications${n ? `, ${n} unread` : ''}`} badge={n} onPress={() => router.push('/notifications')} />}
     </>
   );
 }
@@ -343,15 +344,18 @@ export function ThemeButton() {
 }
 
 /* ====================================================================== summary */
-interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; openPositions: number; openOrders: number; deposits: string; withdrawals: string; fees: string }
-export const SUMMARY = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl openPositions openOrders deposits withdrawals fees } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier}} }`;
+interface Summary { grossUnrealizedPnl?: string; creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; openPositions: number; openOrders: number; deposits: string; withdrawals: string; fees: string }
+export const SUMMARY = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl openPositions openOrders deposits withdrawals fees } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier lotClass}} tradingRules{ brokeragePerLot brokeragePerMegaLot } }`;
 export function useSummary(userId?: string) {
-  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[] }>(SUMMARY, { u: userId }, 5000);
+  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[]; tradingRules?: FeeRates }>(SUMMARY, { u: userId }, 5000);
   const quotes = useLiveQuotes((query.data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
-  const pnl = query.data ? positionPnlTotal(query.data.positions.map(p => markPosition(p, quotes[p.instrumentId]))) : undefined;
+  const marked = query.data ? query.data.positions.map(p => markPosition(p, quotes[p.instrumentId])) : undefined;
+  const gross = marked ? positionPnlTotal(marked) : undefined;
+  // Live P/L is shown after the brokerage already cut on the open lots.
+  const pnl = marked ? positionPnlTotal(marked.map(p => lessEntryBrokerage(p, query.data?.tradingRules))) : undefined;
   const active = useActive();
   useEffect(() => userId || !active ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { void query.refetch(); }), [userId, active, query.refetch]);
-  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl } } };
+  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl, grossUnrealizedPnl: gross ?? query.data.accountSummary.unrealizedPnl } } };
 }
 
 /** tiles: the watchlist card (small 'Credit balance' label, bold amount, then Positions / Orders tiles). */
@@ -361,12 +365,13 @@ export function SummaryBlock({ userId, actions, title = 'Available to trade', co
   const [pay, setPay] = useState<'DEPOSIT' | 'WITHDRAWAL' | null>(null);
   const priv = usePrivate();
   const { me } = useAuth();
-  const showFees = me?.role !== 'TRADER'; // brokerage is not shown to traders (staff still see it)
+  const isTrader = me?.role === 'TRADER';
+  const showFees = !isTrader; // "Brokerage paid" totals are staff-only; traders see P/L after brokerage
   const openPayment = (type: 'DEPOSIT' | 'WITHDRAWAL') => {
     if (me?.isDemo) { toast('Adding funds and withdrawing are unavailable in demo accounts. Your balance is for practice trading.'); return; }
     setPay(type);
   };
-  const scriptAction = addScript || (!showFees && !userId);
+  const scriptAction = addScript || (isTrader && !userId);
   const s = data?.accountSummary;
   if (loading && !s) return <Skeleton rows={2} />;
   if (error && !s) return <ErrorState error={error} retry={refetch} />;
@@ -797,9 +802,11 @@ export function PositionsSummary() {
       <T c={c} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 17, lineHeight: 22, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{v}</T>
     </View>
   );
+  // Live balance = ledger balance (brokerage already deducted at each fill) + live market P/L of open positions.
+  const live = s ? (Number(s.balance) + Number(s.grossUnrealizedPnl ?? s.unrealizedPnl)).toFixed(2) : undefined;
   return (
     <Row gap={S[2]}>
-      {tile('Balance', s ? priv(inr(s.balance).split('.')[0]) : '—', 'text')}
+      {tile('Live balance', live ? priv(inr(live).split('.')[0]) : '—', 'text')}
       {tile('Live P/L', s ? inr(s.unrealizedPnl, true) : '—', tone(s?.unrealizedPnl))}
       {tile('Booked this week', s ? inr(s.weeklyBookedPnl, true) : '—', tone(s?.weeklyBookedPnl))}
     </Row>
@@ -811,7 +818,8 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
   const [exitBusy, setExitBusy] = useState<string | null>(null);
   const exitPending = useRef(false);
   const exitKeys = useRef(new Map<string, string>());
-  const { data, error, loading, refetch } = useQuery<{ positions: Pos[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier } } }`, { u: userId }, 3000);
+  const { data, error, loading, refetch } = useQuery<{ positions: Pos[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp carriedForward instrument{ symbol name expiry exchange multiplier lotClass } } }`, { u: userId }, 3000);
+  const feeRates = useQuery<{ tradingRules: FeeRates }>(`{ tradingRules { brokeragePerLot brokeragePerMegaLot } }`, undefined, 60_000);
   const quotes = useLiveQuotes((data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
   const t = useTheme();
   const [cf, setCf] = useState<Pos | null>(null);
@@ -846,7 +854,7 @@ export function PositionsList({ userId, canTrade }: { userId?: string; canTrade?
     } catch (e) { toast((e as Error).message, true); }
     finally { setCfBusy(null); }
   };
-  const openPos = data!.positions.filter((p) => p.netQty !== 0).map(p => markPosition(p, quotes[p.instrumentId]));
+  const openPos = data!.positions.filter((p) => p.netQty !== 0).map(p => lessEntryBrokerage(markPosition(p, quotes[p.instrumentId]), feeRates.data?.tradingRules));
   // Market closed for any open position: square off is not allowed (same as a normal order).
   const closedMsg = rules.data?.tradingRules.sessions.find((x) => !x.isOpen && openPos.some((p) => p.instrument?.exchange === x.exchange))?.message ?? null;
   const squareOffAll = async () => {
@@ -961,7 +969,7 @@ const LedgerRow = memo(function LedgerRow({ x }: { x: Led }) {
 });
 export function LedgerList({ userId, virtual }: { userId?: string; virtual?: boolean }) {
   const { data, error, loading, refetch } = useQuery<{ ledgerHistory: Led[] }>(`query($u:ID){ ledgerHistory(userId:$u, limit:200){ postingId kind memo amount createdAt } }`, { u: userId });
-  const hideFees = useAuth().me?.role === 'TRADER'; // brokerage lines are not shown to traders
+  const hideFees = false; // brokerage lines are shown to everyone, traders included
   const list = (data?.ledgerHistory ?? []).filter((x) => !hideFees || x.kind !== 'FEE');
   const state = loading && !data ? <Skeleton /> : error && !data ? <ErrorState error={error} retry={refetch} /> : <Empty icon="file" title="No transactions yet">Trades, charges and fund movements appear here.</Empty>;
   if (virtual) return <VList data={list} keyOf={(x) => x.postingId} empty={state} render={(x) => <LedgerRow x={x} />} />;
@@ -1013,7 +1021,7 @@ export function ProfileView() {
     <ListRow onPress={onPress} label={label} left={<IconMark icon={icon} />} title={label} sub={sub} right={onPress ? <Icon name="chevronRight" size={18} color={t.text3} /> : undefined} />
   );
   return (
-    <Screen title="Settings" onRefresh={sessions.refetch} right={!isPlatformAdmin(me?.role) ? (
+    <Screen title="Settings" onRefresh={sessions.refetch} right={!isPlatformAdmin(me?.role) && !me?.isDemo ? (
       // Red reset button, opposite the logo: opens the account reset request (staff approve it).
       <Pressable onPress={() => router.push('/wipe')} accessibilityRole="button" accessibilityLabel="Reset account" hitSlop={6}
         style={({ pressed }) => ({ width: 40, height: 40, borderRadius: 20, marginRight: S[2], backgroundColor: t.neg, alignItems: 'center', justifyContent: 'center', opacity: pressed ? 0.8 : 1 })}>
@@ -1029,15 +1037,16 @@ export function ProfileView() {
         {me?.role !== 'TRADER' && <Item icon="shield" label="Two-step verification" sub={me?.mfaEnabled ? 'On. Your authenticator can recover a forgotten password' : 'Off. Tap to set it up'} onPress={me?.mfaEnabled || me?.isDemo ? undefined : () => setMfa(true)} />}
         {!me?.isDemo && <Item icon="key" label="Change password" onPress={() => setPw(true)} />}
         {!me?.isDemo && !isPlatformAdmin(me?.role) && <Item icon="fingerprint" label="MPIN & fingerprint" sub={quick?.owner.userId === me?.id ? (quick?.owner.biometric ? 'On: MPIN and fingerprint' : 'On: MPIN') : 'Off. Unlock without your password'} onPress={() => router.push('/quick-settings')} />}
-        {!isPlatformAdmin(me?.role) && <Item icon="alert" label="Request account reset" sub="Staff approval is required; historical data is retained" onPress={() => router.push('/wipe')} />}
+        {!isPlatformAdmin(me?.role) && !me?.isDemo && <Item icon="alert" label="Request account reset" sub="Staff approval is required; historical data is retained" onPress={() => router.push('/wipe')} />}
         {/* Administrative security and activity controls are only shown to staff. */}
-        <NotificationsItem />
+        {/* Demo accounts: no notifications, reset requests or rejection logs. */}
+        {!me?.isDemo && <NotificationsItem />}
         {isPlatformAdmin(me?.role) && <Item icon="lock" label="Login history" sub="Sign-ins and failed attempts across all accounts" onPress={() => router.push('/admin-tools/logins')} />}
         {me?.role !== 'TRADER' && <Item icon="activity" label="Account activity" sub="Every action with time, IP and device" onPress={() => router.push('/activity')} />}
         {me?.role === 'TRADER' && <>
           <Item icon="file" label="Transactions" sub="Every credit and debit on your account" onPress={() => router.push('/ledger')} />
           <Item icon="wallet" label="Fund requests" sub="Your add-funds and withdrawal requests and their status" onPress={() => router.push('/fund-requests')} />
-          <Item icon="alert" label="Rejection logs" sub="Rejected and cancelled orders, with the reason" onPress={() => router.push('/rejections')} />
+          {!me?.isDemo && <Item icon="alert" label="Rejection logs" sub="Rejected and cancelled orders, with the reason" onPress={() => router.push('/rejections')} />}
           <Item icon="download" label="Bill download" sub="Statement PDF by week or custom dates" onPress={() => router.push('/statement')} />
         </>}
         <Item icon="book" label="View app T&C" sub="Terms and rules" onPress={() => setTerms(true)} />
