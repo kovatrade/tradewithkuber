@@ -5,7 +5,7 @@ import { ReenableResetTrader } from './resets';
 import { useSoleAdmin } from './sole-admin';
 import { router, useFocusEffect } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Easing, Linking, PanResponder, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { API_URL, gql, newKey, subscribe } from './api';
 import { useActive } from './active';
@@ -797,9 +797,10 @@ export function PositionsSummary() {
   const s = data?.accountSummary;
   const tone = (v?: string) => (toneOfValue(v) === 'flat' ? 'text' : (toneOfValue(v) as 'pos'));
   const tile = (k: string, v: string, c: 'text' | 'pos' | 'neg') => (
-    <View style={{ flex: 1, minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: t.line2, borderRadius: R.lg, paddingVertical: 8, paddingHorizontal: 10, gap: 2, backgroundColor: t.bg }}>
-      <T c="text2" w="600" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ fontSize: 10, letterSpacing: 0.6, textTransform: 'uppercase' }}>{k}</T>
-      <T c={c} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ fontSize: 17, lineHeight: 22, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{v}</T>
+    <View style={{ flex: 1, minWidth: 0, borderWidth: StyleSheet.hairlineWidth, borderColor: t.line2, borderRadius: R.lg, paddingVertical: 8, paddingHorizontal: 8, gap: 2, backgroundColor: t.bg }}>
+      {/* iOS shrinks adjustsFontSizeToFit text much more eagerly than Android, so only allow a small shrink there. */}
+      <T c="text2" w="600" numberOfLines={1} adjustsFontSizeToFit minimumFontScale={Platform.OS === 'ios' ? 0.9 : 0.7} style={{ fontSize: 11, letterSpacing: Platform.OS === 'ios' ? 0.2 : 0.6, textTransform: 'uppercase' }}>{k}</T>
+      <T c={c} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={Platform.OS === 'ios' ? 0.85 : 0.6} style={{ fontSize: 18, lineHeight: 23, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{v}</T>
     </View>
   );
   // Live balance = ledger balance (brokerage already deducted at each fill) + live market P/L of open positions.
