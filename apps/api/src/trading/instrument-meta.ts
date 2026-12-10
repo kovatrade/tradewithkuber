@@ -101,7 +101,7 @@ export function defaultLotClass(exchange: string, symbol: string): 'MINI' | 'MEG
 /** Contract size per lot, as published by MCX / NSE / exchanges. Unknown → empty. */
 const LOT_LABEL: Record<string, string> = {
   GOLD: '1 kg', GOLDM: '100 g', GOLDGUINEA: '8 g', GOLDPETAL: '1 g',
-  SILVER: '30 kg', SILVERM: '5 kg', SILVERMIC: '1 kg',
+  SILVER: '50 kg', SILVERM: '5 kg', SILVERMIC: '1 kg', // SILVER Mega: 50 kg per lot on this platform (client decision, 11 Dec 2026)
   CRUDEOIL: '100 barrels', CRUDEOILM: '10 barrels',
   NATURALGAS: '1,250 mmBtu', NATGASMINI: '250 mmBtu',
   COPPER: '2,500 kg', COPPERM: '250 kg', LEAD: '5 tonnes', ZINC: '5 tonnes',
@@ -118,11 +118,11 @@ export function defaultLotLabel(symbol: string): string | null {
 /**
  * MCX prices are quoted per unit (gold per 10 g, silver per kg, crude per barrel ...), while one lot is bigger, so
  * order value and P/L = price × multiplier × lots. GOLD (Mega, 1 kg, quoted per 10 g) = 100; GOLDM (Mini, 100 g) = 10;
- * SILVER (Mega, 30 kg, per kg) = 30; SILVERM (Mini, 5 kg) = 5. Everything else (non-MCX, unknown) = 1.
+ * SILVER (Mega, 50 kg on this platform, per kg) = 50; SILVERM (Mini, 5 kg) = 5. Everything else (non-MCX, unknown) = 1.
  */
 const MCX_MULTIPLIER: Record<string, number> = {
   GOLD: 100, GOLDM: 10, GOLDGUINEA: 1, GOLDPETAL: 1, GOLDTEN: 1,
-  SILVER: 30, SILVERM: 5, SILVERMIC: 1,
+  SILVER: 50, SILVERM: 5, SILVERMIC: 1,
   CRUDEOIL: 100, CRUDEOILM: 10,
   NATURALGAS: 1250, NATGASMINI: 250,
   COPPER: 2500, COPPERM: 250, LEAD: 5000, LEADMINI: 1000, ZINC: 5000, ZINCMINI: 1000, ALUMINIUM: 5000, ALUMINI: 1000,

@@ -9,7 +9,7 @@ interface Pulse { instrumentId: string; symbol: string; name: string; exchange: 
 const POLL_MS = 10_000;
 /** Shown while the feed is waking up: names only, never made-up prices. */
 const WAITING: { sym: string; name: string }[] = [
-  { sym: 'BANKNIFTY', name: 'Nifty Bank Index' }, { sym: 'GOLD', name: 'Gold (1 kg)' }, { sym: 'SILVER', name: 'Silver (30 kg)' },
+  { sym: 'BANKNIFTY', name: 'Nifty Bank Index' }, { sym: 'GOLD', name: 'Gold (1 kg)' }, { sym: 'SILVER', name: 'Silver (50 kg)' },
   { sym: 'CRUDEOIL', name: 'Crude Oil' }, { sym: 'RELIANCE', name: 'Reliance Industries' }, { sym: 'HDFCBANK', name: 'HDFC Bank' },
 ];
 const POINTS = 90;

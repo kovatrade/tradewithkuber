@@ -101,7 +101,7 @@ export class OrdersService implements OnModuleInit {
       : this.venue.limitFillPrice(o.side, o.limitPriceMinor!, q) !== null)) void this.matchOpenLimits([q]);
   }
 
-  /** Price × this = value of one lot (MCX GOLD 100, GOLDM 10, SILVER 30 ...; 1 elsewhere). */
+  /** Price × this = value of one lot (MCX GOLD 100, GOLDM 10, SILVER 50 ...; 1 elsewhere). */
   private mult(instrumentId: string): bigint {
     const i = this.market.instrument(instrumentId);
     return BigInt(priceMultiplier(i?.exchange, i?.symbol));

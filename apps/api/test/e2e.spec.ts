@@ -361,11 +361,11 @@ describe('paper trading', () => {
     await gql(`mutation($ids:[ID!]!,$c:String!){ setInstrumentLotClass(instrumentIds:$ids, lotClass:$c){ lotClass } }`, { ids: [gold.id], c: 'MEGA' }, { token: admin.token });
   });
 
-  it('values MCX orders and P/L as price × contract multiplier × lots (GOLD 100, GOLDM 10, SILVER 30, SILVERM 5)', async () => {
+  it('values MCX orders and P/L as price × contract multiplier × lots (GOLD 100, GOLDM 10, SILVER 50, SILVERM 5)', async () => {
     const t = await login('trader.one');
     const id = async (sym: string) => (await pg.query(`SELECT id FROM instruments WHERE symbol = $1`, [sym])).rows[0].id as string;
     const PV = `query($i:ID!,$q:Int!){ orderPreview(instrumentId:$i, side:BUY, quantity:$q){ price value } }`;
-    for (const [sym, q, mult] of [['GOLD26NOVFUT', 2, 100], ['GOLDM26NOVFUT', 3, 10], ['SILVER26NOVFUT', 1, 30], ['SILVERM26NOVFUT', 2, 5], ['ABB26NOVFUT', 4, 1]] as const) {
+    for (const [sym, q, mult] of [['GOLD26NOVFUT', 2, 100], ['GOLDM26NOVFUT', 3, 10], ['SILVER26NOVFUT', 1, 50], ['SILVERM26NOVFUT', 2, 5], ['ABB26NOVFUT', 4, 1]] as const) {
       const pv = (await gql(PV, { i: await id(sym), q }, { token: t.accessToken })).data.orderPreview;
       expect(Number(pv.value)).toBeCloseTo(Number(pv.price) * q * mult, 2);
     }
@@ -455,7 +455,7 @@ describe('paper trading', () => {
     await pg.query(`INSERT INTO instruments (symbol, name, exchange, segment, expiry, lot_size, lot_class, ref_price_minor)
       VALUES ('GOLD-05Feb2027-FUT', 'GOLD FEB FUT', 'MCX', 'FUT', '2027-02-05T18:00:00Z', 1, 'MEGA', 12145000)`);
     await pg.query(`UPDATE instruments SET lot_class = 'MINI' WHERE symbol = 'GOLD26NOVFUT'`);
-    // SILVER100 is a different, smaller contract that expires sooner: it must not stand in for SILVER (30 kg).
+    // SILVER100 is a different, smaller contract that expires sooner: it must not stand in for SILVER (50 kg).
     await pg.query(`INSERT INTO instruments (symbol, name, exchange, segment, expiry, lot_size, lot_class, ref_price_minor)
       VALUES ('SILVER100-20Nov2026-FUT', 'SILVER100 NOV FUT', 'MCX', 'FUT', '2026-11-20T18:00:00Z', 1, 'MEGA', 14830000)`);
     const goldVariants = ['GOLDGUINEA', 'GOLDPETAL', 'GOLDTEN'].map(base => `${base}-SCOPE-FUT`);
