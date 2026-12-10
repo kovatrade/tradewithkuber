@@ -134,10 +134,10 @@ export function Shell({ roles, children }: { roles: Role[]; children: ReactNode 
               <Icon name="chat" />
             </a>
           )}
-          <Link href="/notifications" className="icon-btn" aria-label={`Notifications${count ? `, ${count} unread` : ''}`}>
+          {!me?.isDemo && <Link href="/notifications" className="icon-btn" aria-label={`Notifications${count ? `, ${count} unread` : ''}`}>
             <Icon name="bell" />
             {count > 0 && <span className="dot-count">{count > 9 ? '9+' : count}</span>}
-          </Link>
+          </Link>}
           <div style={{ position: 'relative' }}>
             <button className="icon-btn" aria-haspopup="menu" aria-expanded={menu} aria-label="Account menu" onClick={() => setMenu((m) => !m)}>
               <span className="avatar">{initials(me.displayName)}</span>
@@ -150,7 +150,7 @@ export function Shell({ roles, children }: { roles: Role[]; children: ReactNode 
                 </div>
                 <div className="divider" />
                 <Link role="menuitem" href="/account"><Icon name="shield" size={18} />Profile & security{badge('/account')}</Link>
-                <Link role="menuitem" href="/notifications"><Icon name="bell" size={18} />Notifications{badge('/notifications')}</Link>
+                {!me?.isDemo && <Link role="menuitem" href="/notifications"><Icon name="bell" size={18} />Notifications{badge('/notifications')}</Link>}
                 {settings?.helplineUrl && <a role="menuitem" href={settings.helplineUrl} target="_blank" rel="noopener noreferrer"><Icon name="info" size={18} />Contact support</a>}
                 <div className="divider" style={{ margin: '4px 0' }} />
                 <button role="menuitem" className="neg" onClick={() => void signOut()}><Icon name="logout" size={18} />Sign out</button>
@@ -167,7 +167,7 @@ export function Shell({ roles, children }: { roles: Role[]; children: ReactNode 
           </Link>
         ))}
         <div className="side-label">Account</div>
-        <Link href="/notifications" aria-current={path === '/notifications' ? 'page' : undefined} title="Notifications"><Icon name="bell" /><span className="lbl">Notifications</span>{badge('/notifications')}</Link>
+        {!me?.isDemo && <Link href="/notifications" aria-current={path === '/notifications' ? 'page' : undefined} title="Notifications"><Icon name="bell" /><span className="lbl">Notifications</span>{badge('/notifications')}</Link>}
         <Link href="/account" aria-current={path === '/account' ? 'page' : undefined} title="Profile & security"><Icon name="shield" /><span className="lbl">Profile & security</span>{badge('/account')}</Link>
         <button
           type="button"
@@ -189,7 +189,7 @@ export function Shell({ roles, children }: { roles: Role[]; children: ReactNode 
 
       {navOpen && <Dialog title="Navigation" onClose={() => setNavOpen(false)} size="lg">
         <nav className="mobile-menu" aria-label="All pages">
-          {[...nav, { href: '/notifications', label: 'Notifications', icon: 'bell' as const }, { href: '/account', label: 'Profile & security', icon: 'shield' as const }].map((n) => <Link key={n.href} href={n.href} aria-current={active(n) ? 'page' : undefined} onClick={() => setNavOpen(false)}><Icon name={n.icon} /><span>{n.label}</span>{badge(n.href)}</Link>)}
+          {[...nav, ...(me?.isDemo ? [] : [{ href: '/notifications', label: 'Notifications', icon: 'bell' as const }]), { href: '/account', label: 'Profile & security', icon: 'shield' as const }].map((n) => <Link key={n.href} href={n.href} aria-current={active(n) ? 'page' : undefined} onClick={() => setNavOpen(false)}><Icon name={n.icon} /><span>{n.label}</span>{badge(n.href)}</Link>)}
         </nav>
       </Dialog>}
       <nav className="bottom-nav" aria-label="Main">

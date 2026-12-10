@@ -1,7 +1,7 @@
 'use client';
 import { isPlatformAdmin } from '../lib/roles';
 import { quoteMove } from '@/lib/quote-flash';
-import { markPosition, positionPnlTotal, type MarkablePosition } from '@/lib/position-mark';
+import { lessEntryBrokerage, markPosition, positionPnlTotal, type FeeRates, type MarkablePosition } from '@/lib/position-mark';
 import { createQuoteCache } from '@/lib/quote-cache';
 import { useSoleAdmin } from '@/lib/sole-admin';
 import { useAuth } from '@/lib/auth';
@@ -175,15 +175,18 @@ function useTick(v?: string, high?: string, low?: string) {
 }
 
 /* ======================================================================= account summary */
-export interface Summary { creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; fees: string; deposits: string; withdrawals: string; openPositions: number; openOrders: number }
-export const SUMMARY_Q = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl fees deposits withdrawals openPositions openOrders } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier}} }`;
+export interface Summary { grossUnrealizedPnl?: string; creditBalance: string; balance: string; available: string; marginUsed: string; realizedPnl: string; weeklyBookedPnl: string; unrealizedPnl: string; fees: string; deposits: string; withdrawals: string; openPositions: number; openOrders: number }
+export const SUMMARY_Q = `query($u:ID){ accountSummary(userId:$u){ creditBalance balance available marginUsed realizedPnl weeklyBookedPnl unrealizedPnl fees deposits withdrawals openPositions openOrders } positions(userId:$u){instrumentId netQty avgPrice unrealizedPnl ltp instrument{multiplier lotClass}} tradingRules{ brokeragePerLot brokeragePerMegaLot } }`;
 
 export function useSummary(userId?: string) {
-  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[] }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
+  const query = useQuery<{ accountSummary: Summary; positions: MarkablePosition[]; tradingRules?: FeeRates }>(SUMMARY_Q, { u: userId }, { pollMs: 5000 });
   const quotes = useLiveQuotes((query.data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
-  const pnl = query.data ? positionPnlTotal(query.data.positions.map(p => markPosition(p, quotes[p.instrumentId]))) : undefined;
+  const marked = query.data ? query.data.positions.map(p => markPosition(p, quotes[p.instrumentId])) : undefined;
+  const gross = marked ? positionPnlTotal(marked) : undefined;
+  // Open P&L is shown after the brokerage already cut on the open lots.
+  const pnl = marked ? positionPnlTotal(marked.map(p => lessEntryBrokerage(p, query.data?.tradingRules))) : undefined;
   useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void query.refetch(); }), [userId, query.refetch]);
-  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl } } };
+  return { ...query, data: query.data && { ...query.data, accountSummary: { ...query.data.accountSummary, unrealizedPnl: pnl ?? query.data.accountSummary.unrealizedPnl, grossUnrealizedPnl: gross ?? query.data.accountSummary.unrealizedPnl } } };
 }
 
 /** Portfolio header: one big number, supporting metrics in a divided strip. */
@@ -192,8 +195,8 @@ export function PortfolioSummary({ userId, actions, title = 'Available to trade'
   const { data, loading, error, refetch } = useSummary(userId);
   const [pay, setPay] = useState<'DEPOSIT' | 'WITHDRAWAL' | null>(null);
   const me = useAuth().me;
-  const showFees = me?.role !== 'TRADER'; // brokerage is not shown to traders (staff still see it)
-  const scriptAction = addScript || (!showFees && !userId);
+  const showFees = me?.role !== 'TRADER'; // "Brokerage paid" totals are staff-only; traders see P&L after brokerage
+  const scriptAction = addScript || (me?.role === 'TRADER' && !userId);
   // A demo trader can't add or withdraw money: show a short notice instead of the payment form.
   const demo = !!me?.isDemo && !userId;
   if (tiles) {
@@ -235,6 +238,7 @@ export function PortfolioSummary({ userId, actions, title = 'Available to trade'
           </div>
           {detail && (
             <div className="bal-meta t3 sm">
+              <span title="Ledger balance (brokerage already deducted) plus the live market P&L of open positions">Live balance <span className="num w6"><Private>₹{inr((Number(c.balance) + Number(c.grossUnrealizedPnl ?? c.unrealizedPnl)).toFixed(2))}</Private></span></span>
               <span>Ledger balance <span className="num w6"><Private>₹{inr(c.balance)}</Private></span></span>
               {showFees && <span>Brokerage paid <span className="num">₹{inr(c.fees)}</span></span>}
               <span>Positions <span className="num w6">{c.openPositions}</span></span>
@@ -1002,13 +1006,14 @@ export function PositionsTable({ userId, canTrade }: { userId?: string; canTrade
     } catch (e) { toast((e as Error).message); }
     finally { exitPending.current = false; setExitBusy(null); void refetch(); }
   };
-  const { data, loading, error, refetch } = useQuery<{ positions: Position[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category multiplier } } }`, { u: userId }, { pollMs: 3000 });
+  const { data, loading, error, refetch } = useQuery<{ positions: Position[] }>(`query($u:ID){ positions(userId:$u){ id instrumentId netQty avgPrice realizedPnl weeklyBookedPnl unrealizedPnl ltp instrument{ symbol name expiry exchange category multiplier lotClass } } }`, { u: userId }, { pollMs: 3000 });
+  const feeRates = useQuery<{ tradingRules: FeeRates }>(`{ tradingRules { brokeragePerLot brokeragePerMegaLot } }`, undefined, { pollMs: 60_000 });
   const quotes = useLiveQuotes((data?.positions ?? []).filter(p => p.netQty !== 0).map(p => p.instrumentId));
   useEffect(() => userId ? undefined : subscribe('subscription{ orderUpdated{ id status } }', {}, () => { if (!document.hidden) void refetch(); }), [userId, refetch]);
   if (loading && !data) return <SkeletonRows />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   // Only open positions: once a position is exited it leaves this list (its trades stay in Orders).
-  const open = data!.positions.filter((p) => p.netQty !== 0).map(p => markPosition(p, quotes[p.instrumentId]));
+  const open = data!.positions.filter((p) => p.netQty !== 0).map(p => lessEntryBrokerage(markPosition(p, quotes[p.instrumentId]), feeRates.data?.tradingRules));
   if (!open.length) return <Empty icon="briefcase" title="No open positions" action={canTrade ? <Link className="btn btn-sm btn-primary" href="/trader">Explore instruments</Link> : undefined}>A position opens after execution. Waiting orders and exited trades are in Orders.</Empty>;
   const total = positionPnlTotal(open);
   // Tapping a position opens the buy / sell ticket (set to exit it), not the instrument page.
@@ -1067,7 +1072,7 @@ interface LedgerLine { postingId: string; kind: string; memo: string; amount: st
 const KIND: Record<string, string> = { OPENING_BALANCE: 'Opening balance', DEPOSIT: 'Funds added', WITHDRAWAL: 'Withdrawal', TRADE_PNL: 'Trade P&L', FEE: 'Brokerage', ADJUSTMENT: 'Adjustment', REVERSAL: 'Reversal' };
 export function LedgerTable({ userId }: { userId?: string }) {
   const { data, loading, error, refetch } = useQuery<{ ledgerHistory: LedgerLine[] }>(`query($u:ID){ ledgerHistory(userId:$u, limit:100){ postingId kind memo amount createdAt } }`, { u: userId });
-  const hideFees = useAuth().me?.role === 'TRADER'; // brokerage lines are not shown to traders
+  const hideFees = false; // brokerage lines are shown to everyone, traders included
   if (loading && !data) return <SkeletonRows />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
   const lines = hideFees ? data!.ledgerHistory.filter((l) => l.kind !== 'FEE') : data!.ledgerHistory;

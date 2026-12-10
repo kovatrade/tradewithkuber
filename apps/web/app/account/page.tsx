@@ -85,7 +85,7 @@ export default function Security() {
               { href: '/trader/funds', icon: 'file', t: 'Ledger history', s: 'Every credit and debit on your account' },
               { href: '/trader/orders?tab=rej', icon: 'alert', t: 'Rejection log', s: 'Rejected and cancelled orders, with the reason' },
               { href: '/trader/funds#statements', icon: 'download', t: 'Bill download', s: 'PDF statement by week or custom dates' },
-            ].map((x) => (
+            ].filter((x) => !(me.isDemo && x.t === 'Rejection log')).map((x) => (
               <Link key={x.t} href={x.href} className="list-row">
                 <span className="mark"><Icon name={x.icon as 'file'} size={18} /></span>
                 <div className="grow"><div className="w5">{x.t}</div><div className="t3">{x.s}</div></div>
@@ -98,7 +98,7 @@ export default function Security() {
 
       <Preferences />
 
-      {!isPlatformAdmin(me.role) && <WipeOutSection />}
+      {!isPlatformAdmin(me.role) && !me.isDemo && <WipeOutSection />}
 
       <section className="section">
         <SectionHead title="Help" />

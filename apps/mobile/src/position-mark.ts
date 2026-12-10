@@ -1,7 +1,7 @@
 /** Display-only marks use the same bid/ask rule and contract multiplier as the API. */
 export interface MarkablePosition {
   instrumentId: string; netQty: number; avgPrice: string; ltp?: string; unrealizedPnl?: string;
-  instrument?: { multiplier?: number };
+  instrument?: { multiplier?: number; lotClass?: string };
 }
 interface QuoteMark { ltp: string; bid?: string; ask?: string }
 
@@ -36,4 +36,18 @@ export function positionPnlTotal(positions: MarkablePosition[]): string | undefi
     total += amount;
   }
   return money(total);
+}
+
+/** Brokerage rates from tradingRules (rupees per lot per side). */
+export interface FeeRates { brokeragePerLot?: string | null; brokeragePerMegaLot?: string | null }
+/**
+ * Live P/L shown "after brokerage": subtracts the brokerage already cut when the open lots were bought or sold
+ * (rate of the script's lot class × open lots). The balance already has it deducted at each fill.
+ */
+export function lessEntryBrokerage<P extends MarkablePosition>(position: P, rates?: FeeRates | null): P {
+  if (!rates || !position.netQty) return position;
+  const rate = minor((position.instrument?.lotClass === 'MEGA' ? rates.brokeragePerMegaLot : rates.brokeragePerLot) ?? undefined);
+  const pnl = minor(position.unrealizedPnl);
+  if (rate === undefined || pnl === undefined) return position;
+  return { ...position, unrealizedPnl: money(pnl - rate * BigInt(Math.abs(position.netQty))) };
 }

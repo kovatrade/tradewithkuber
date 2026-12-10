@@ -199,8 +199,8 @@ export class StatementService {
       kv('Trades', String(d.fills.length), 360, y);
       y += 40;
 
-      // Brokerage is not shown to traders (the balance still includes it); staff downloads show it.
-      const hideFees = c.role === 'TRADER';
+      // Brokerage is shown to everyone, traders included (it is deducted from the balance at each fill).
+      const hideFees = false;
       // summary
       const sumRows: [string, bigint][] = [
         ['Funds added', d.totals.deposits],
