@@ -176,8 +176,9 @@ interface Trade {
 }
 const TRADE_FIELDS = 'id side type quantity status limitPrice triggerPrice triggeredAt fillPrice rejectReason createdAt filledAt realizedPnl brokerage heldSeconds username instrumentId instrument{ id symbol name expiry exchange }';
 const TYPE_LABEL: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
-type BookTab = 'success' | 'pending' | 'rejected';
-const BOOK: Record<BookTab, { label: string; s: string[] }> = { success: { label: 'Success', s: ['FILLED'] }, pending: { label: 'Pending', s: ['OPEN'] }, rejected: { label: 'Rejected', s: ['REJECTED', 'CANCELLED'] } };
+// Orders tab: only orders that are not trades. Executed trades are in the Trade tab.
+type BookTab = 'pending' | 'rejected';
+const BOOK: Record<BookTab, { label: string; s: string[] }> = { pending: { label: 'Pending', s: ['OPEN'] }, rejected: { label: 'Rejected', s: ['REJECTED', 'CANCELLED'] } };
 
 /** "2 hours 12 minutes", "45 seconds". */
 export function heldText(sec?: number) {
@@ -313,7 +314,7 @@ export function TradeList() {
 }
 
 export function TradeBook({ header }: { header?: React.ReactNode }) {
-  const [tab, setTab] = useState<BookTab>('success');
+  const [tab, setTab] = useState<BookTab>('pending');
   const [q, setQ] = useState('');
   const [side, setSide] = useState<'' | Side>('');
   const { data, error, loading, refetch } = useQuery<{ orders: Trade[] }>(`query($s:[OrderStatus!]){ orders(status:$s, limit:200){ ${TRADE_FIELDS} } }`, { s: BOOK[tab].s }, tab === 'pending' ? 3000 : 8000);
@@ -330,7 +331,7 @@ export function TradeBook({ header }: { header?: React.ReactNode }) {
     </View>
   );
   const empty = loading && !data ? <Skeleton /> : error && !data ? <ErrorState error={error} retry={refetch} />
-    : <Empty icon="list" title={tab === 'success' ? 'No trades yet' : tab === 'pending' ? 'No pending orders' : 'Nothing rejected'}>{tab === 'pending' ? 'Limit and stop-loss orders wait here until the price reaches them.' : 'Your executed trades show up here.'}</Empty>;
+    : <Empty icon="list" title={tab === 'pending' ? 'No pending orders' : 'Nothing rejected'}>{tab === 'pending' ? 'Limit and stop-loss orders wait here until the price reaches them. Executed trades are in the Trade tab.' : 'Rejected and cancelled orders show here, with the reason.'}</Empty>;
   return (
     <>
       <VList data={list} keyOf={(o) => o.id} header={top} empty={empty} render={(o) => <TradeRow o={o} onPress={setOpen} />} />

@@ -4,8 +4,7 @@ import { OrdersTable } from '@/components/trading';
 import { PageHead, Tabs } from '@/components/ui';
 
 const TABS = {
-  open: { label: 'Open', s: ['OPEN'], title: 'No open orders', text: 'Limit orders waiting for their price appear here.' },
-  done: { label: 'Executed', s: ['FILLED'], title: 'No executed orders', text: 'Filled orders appear here.' },
+  open: { label: 'Pending', s: ['OPEN'], title: 'No pending orders', text: 'Limit and stop-loss orders waiting for their price appear here. Executed trades are in Trades.' },
   rej: { label: 'Rejection log', s: ['REJECTED', 'CANCELLED'], title: 'Nothing rejected or cancelled', text: 'If an order fails a check, you’ll see the reason here.' },
 } as const;
 

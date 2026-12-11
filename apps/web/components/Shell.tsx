@@ -19,6 +19,7 @@ type Item = { href: string; label: string; icon: IconName; exact?: boolean };
 const NAV: Record<Exclude<Role, 'DEVELOPER'>, Item[]> = {
   TRADER: [
     { href: '/trader/watchlist', label: 'Watchlist', icon: 'eye' },
+    { href: '/trader/trades', label: 'Trades', icon: 'trend' },
     { href: '/trader/positions', label: 'Positions', icon: 'briefcase' },
     { href: '/trader/orders', label: 'Orders', icon: 'list' },
     { href: '/trader/funds', label: 'Funds', icon: 'wallet' },
