@@ -11,6 +11,7 @@ import { applyBps } from '../common/money';
 import { AuditService } from '../audit/audit.service';
 import { PasswordService } from '../auth/password.service';
 import { ConfigService } from '../config-mgmt/config.service';
+import { feeRule, perLotMinor } from '../trading/brokerage';
 import { DbService } from '../db/db';
 import { journalEntries, ledgerAccounts, ledgerPostings, orders, paymentRequests, positions, sessions, users, type Role, type UserRow, deviceCredentials } from '../db/schema';
 
@@ -262,11 +263,15 @@ export class UsersService {
         .where(and(eq(ledgerPostings.accountId, cash), sql`${ledgerPostings.amountMinor} > 0`, inArray(journalEntries.kind, ['OPENING_BALANCE', 'DEPOSIT']))),
     ]);
     const t = (k: string) => BigInt(totals.find((x) => x.kind === k)?.s ?? '0');
+    const w = (k: string) => BigInt(totals.find((x) => x.kind === k)?.weekly ?? '0');
+    const fees = await feeRule(this.config);
     let unrealized = 0n;
     let openPositions = 0;
+    let openEntryFees = 0n; // brokerage already cut on lots that are still open (shown in live P/L, not in booked)
     for (const p of pos) {
       if (p.netQty === 0) continue;
       openPositions++;
+      openEntryFees += perLotMinor(fees, this.market.instrument(p.instrumentId)?.lotClass) * BigInt(Math.abs(p.netQty));
       const q = this.market.quote(p.instrumentId);
       if (!q) continue;
       const touch = p.netQty > 0 ? q.bidMinor : q.askMinor;
@@ -288,8 +293,10 @@ export class UsersService {
       availableMinor: balance - marginUsed,
       depositsMinor: t('DEPOSIT'),
       withdrawalsMinor: -t('WITHDRAWAL'),
-      realizedPnlMinor: t('TRADE_PNL'),
-      weeklyBookedPnlMinor: BigInt(totals.find(x => x.kind === 'TRADE_PNL')?.weekly ?? '0'),
+      // Booked P&L is shown after brokerage: trade P&L minus the brokerage on closed trades (both sides).
+      // FEE postings are negative; brokerage on still-open lots is left out here (it is in live P/L).
+      realizedPnlMinor: t('TRADE_PNL') + t('FEE') + minBig(openEntryFees, -t('FEE')),
+      weeklyBookedPnlMinor: w('TRADE_PNL') + w('FEE') + minBig(openEntryFees, -w('FEE')),
       bookedWeekStartedAt,
       feesMinor: -t('FEE'),
       unrealizedPnlMinor: unrealized,
@@ -444,3 +451,5 @@ export class UsersService {
     return this.dbs.db.select().from(users).where(inArray(users.id, ids));
   }
 }
+
+const minBig = (a: bigint, b: bigint) => (a < b ? a : b);

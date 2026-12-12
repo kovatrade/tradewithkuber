@@ -918,7 +918,8 @@ export const ORDER_TYPE: Record<string, string> = { MARKET: 'Market', LIMIT: 'Li
 export interface Order { id: string; instrumentId?: string; side: 'BUY' | 'SELL'; type: string; quantity: number; limitPrice?: string; triggerPrice?: string; triggeredAt?: string; fillPrice?: string; status: string; venue: string; rejectReason?: string; createdAt: string; filledAt?: string; instrument?: { symbol: string; name?: string; expiry?: string; exchange?: string; category?: string } }
 export const ORDER_FIELDS = 'id instrumentId side type quantity limitPrice triggerPrice triggeredAt fillPrice status venue rejectReason createdAt filledAt instrument{ symbol name expiry exchange category }';
 
-export function OrdersTable({ userId, statuses, canCancel, emptyTitle = 'No orders yet', emptyText = 'Orders you place show up here with their status.' }: { userId?: string; statuses?: string[]; canCancel?: boolean; emptyTitle?: string; emptyText?: string }) {
+/** kind: 'market' = normal trades only; 'advanced' = limit / stop-loss / take-profit orders only; empty = everything. */
+export function OrdersTable({ userId, statuses, canCancel, kind, emptyTitle = 'No orders yet', emptyText = 'Orders you place show up here with their status.' }: { userId?: string; statuses?: string[]; canCancel?: boolean; kind?: 'market' | 'advanced'; emptyTitle?: string; emptyText?: string }) {
   const { data, loading, error, refetch } = useQuery<{ orders: Order[] }>(`query($u:ID,$s:[OrderStatus!]){ orders(userId:$u, status:$s, limit:100){ ${ORDER_FIELDS} } }`, { u: userId, s: statuses }, { pollMs: 4000 });
   const [cancel, setCancel] = useState<Order | null>(null);
   const [modify, setModify] = useState<Order | null>(null);
@@ -933,11 +934,13 @@ export function OrdersTable({ userId, statuses, canCancel, emptyTitle = 'No orde
   );
   if (loading && !data) return <SkeletonRows />;
   if (error && !data) return <ErrorState error={error} retry={refetch} />;
-  if (!data!.orders.length) return <Empty icon="list" title={emptyTitle}>{emptyText}</Empty>;
+  // 'advanced' also keeps rejected / cancelled market orders (e.g. insufficient margin) so their reason is visible.
+  const rows = data!.orders.filter((o) => !kind || (kind === 'market' ? o.type === 'MARKET' : o.type !== 'MARKET' || o.status === 'REJECTED' || o.status === 'CANCELLED'));
+  if (!rows.length) return <Empty icon="list" title={emptyTitle}>{emptyText}</Empty>;
   return (
     <>
     <div className="list only-mob">
-      {data!.orders.map((o) => (
+      {rows.map((o) => (
         <div key={o.id} className="list-row" style={{ alignItems: 'flex-start' }}>
           <div className="grow">
             <ScriptName i={o.instrument} size="sm" />
@@ -956,7 +959,7 @@ export function OrdersTable({ userId, statuses, canCancel, emptyTitle = 'No orde
       <table className="t">
         <thead><tr><th>Instrument</th><th>Type</th><th className="r">Qty</th><th className="r">Price</th><th>Status</th><th className="hide-sm">Time</th>{canCancel && <th />}</tr></thead>
         <tbody>
-          {data!.orders.map((o) => (
+          {rows.map((o) => (
             <tr key={o.id}>
               <td>
                 <ScriptName i={o.instrument} size="sm" />

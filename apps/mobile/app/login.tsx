@@ -19,7 +19,6 @@ export default function Login() {
   const [now, setNow] = useState(Date.now());
   const [u, setU] = useState('');
   const [p, setP] = useState('');
-  const [show, setShow] = useState(false);
   const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -96,12 +95,7 @@ export default function Login() {
           ) : (
             <>
               <Field label="Username" autoCapitalize="none" autoCorrect={false} textContentType="username" autoComplete="username" value={u} onChangeText={setU} maxLength={40} returnKeyType="next" />
-              <View>
-                <Field label="Password" secureTextEntry={!show} textContentType="password" autoComplete="password" value={p} onChangeText={setP} maxLength={128} returnKeyType="go" onSubmitEditing={() => u && p && void go()} />
-                <Pressable onPress={() => setShow((s) => !s)} accessibilityRole="button" style={{ position: 'absolute', right: S[3], top: 34, height: 40, justifyContent: 'center' }} hitSlop={8}>
-                  <T v="sm" c="brand" w="600">{show ? 'Hide' : 'Show'}</T>
-                </Pressable>
-              </View>
+              <Field label="Password" secureTextEntry textContentType="password" autoComplete="password" value={p} onChangeText={setP} maxLength={128} returnKeyType="go" onSubmitEditing={() => u && p && void go()} />
               {err && <Notice tone="err">{err}</Notice>}
           {locked && <Notice tone="warn">Sign-in is locked. You can retry in {clock}.</Notice>}
               <Button kind="primary" size="lg" title="Sign in" busy={busy} disabled={!u || !p} onPress={go} />

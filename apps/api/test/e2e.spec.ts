@@ -17,6 +17,7 @@ import { execSync } from 'child_process';
 import { Pool } from 'pg';
 import { AppModule } from '../src/app.module';
 import { requestContextMiddleware } from '../src/common/request-context';
+import { DemoRefreshService } from '../src/auth/demo-refresh.service';
 import { MarketDataService } from '../src/market/market-data.service';
 import { RiskService } from '../src/risk/risk.service';
 import { EodCutService } from '../src/risk/eod-cut.service';
@@ -578,12 +579,14 @@ describe('paper trading', () => {
     const r = await gql(PLACE, { i: { instrumentId, side: 'SELL', type: 'MARKET', quantity: 10, idempotencyKey: randomUUID() } }, { token: t.accessToken });
     expect(r.data.placeOrder.status).toBe('FILLED');
     const after = (await gql(SUMMARY, {}, { token: t.accessToken })).data.accountSummary;
-    expect(Number(after.realizedPnl)).toBeGreaterThan(Number(before.realizedPnl));
     const pos = await gql(`{ positions { netQty realizedPnl instrument { symbol } } }`, {}, { token: t.accessToken });
     expect(pos.data.positions[0].netQty).toBe(0);    // The closing order shows its deal P&L, brokerage, holding time and the account.
     const ord = (await gql(`{ orders(status:[FILLED], limit:50){ id realizedPnl brokerage heldSeconds username } }`, {}, { token: t.accessToken })).data.orders.find((x: { id: string }) => x.id === r.data.placeOrder.id);
     expect(Number(ord.realizedPnl)).toBeGreaterThan(0);
     expect(ord.brokerage).toBe('2500.00');
+    // Booked P&L is after brokerage: the deal P&L minus brokerage on both sides of the closed lots.
+    const m = (v: string) => Math.round(Number(v) * 100);
+    expect(m(after.realizedPnl) - m(before.realizedPnl)).toBe(m(ord.realizedPnl) - 2 * m(ord.brokerage));
     expect(ord.heldSeconds).toBeGreaterThanOrEqual(0);
     expect(ord.username).toBe('trader.two');
   });
@@ -900,7 +903,7 @@ describe('stop-loss / take-profit orders', () => {
     const after = await summary();
     const pnl = minor(entry.fillPrice) - minor(cover.fillPrice);
     expect(pnl).toBeGreaterThan(0n);
-    expect(minor(after.realizedPnl) - minor(before.realizedPnl)).toBe(pnl);
+    expect(minor(after.realizedPnl) - minor(before.realizedPnl)).toBe(pnl - 50000n); // booked after brokerage on both sides
     expect(minor(after.fees) - minor(before.fees)).toBe(50000n);
     expect(minor(after.balance) - minor(before.balance)).toBe(pnl - 50000n);
     expect(after.marginUsed).toBe(before.marginUsed);
@@ -1835,6 +1838,59 @@ describe('trader deletes their own account (App Store 5.1.1(v))', () => {
     expect(code(await gql(`{ me { id } }`, {}, tok))).toBe('UNAUTHENTICATED');
     expect(code(await gql(`{ me { id } }`, {}, { token: other.accessToken }))).toBe('UNAUTHENTICATED');
     await expect(freshLogin('trader.leaving')).rejects.toThrow();
+  });
+});
+
+describe('demo account resets at every new sign-in', () => {
+  it('cancels waiting orders, clears positions, restores the opening balance and hides the last session', async () => {
+    const phone = '9876500011';
+    const signIn = async () => {
+      const req = await gql(`mutation($p:String!){ requestDemoOtp(phone:$p){ devCode } }`, { p: phone });
+      const r = await gql(`mutation($p:String!,$c:String!){ verifyDemoOtp(phone:$p, code:$c){ accessToken sessionConflict user{ id isDemo } } }`, { p: phone, c: req.data.requestDemoOtp.devCode });
+      if (r.errors) throw new Error(JSON.stringify(r.errors));
+      return r.data.verifyDemoOtp as { accessToken: string; user: { id: string } };
+    };
+    const PLACE = `mutation($i:PlaceOrderInput!){ placeOrder(input:$i){ id status rejectReason } }`;
+    const inst = (await pg.query(`SELECT id FROM instruments WHERE symbol = 'ABB26NOVFUT'`)).rows[0].id;
+    app.get(MarketDataService).setPrice(inst, 1000000n);
+
+    const first = await signIn();
+    const tok = { token: first.accessToken };
+    await acceptConsent(first.accessToken);
+    expect((await gql(SUMMARY, {}, tok)).data.accountSummary.balance).toBe('500000.00');
+    expect((await gql(PLACE, { i: { instrumentId: inst, side: 'BUY', type: 'MARKET', quantity: 2, idempotencyKey: randomUUID() } }, tok)).data.placeOrder.status).toBe('FILLED');
+    expect((await gql(PLACE, { i: { instrumentId: inst, side: 'BUY', type: 'LIMIT', quantity: 1, limitPrice: '9000.00', idempotencyKey: randomUUID() } }, tok)).data.placeOrder.status).toBe('OPEN');
+    expect((await gql(SUMMARY, {}, tok)).data.accountSummary.balance).not.toBe('500000.00'); // brokerage was cut
+
+    const second = await signIn();
+    const tok2 = { token: second.accessToken };
+    const uid = second.user.id;
+    expect(uid).toBe(first.user.id); // same demo account, fresh slate
+    expect((await gql(SUMMARY, {}, tok2)).data.accountSummary.balance).toBe('500000.00');
+    expect((await pg.query(`SELECT count(*)::int AS n FROM positions WHERE user_id = $1 AND net_qty <> 0`, [uid])).rows[0].n).toBe(0);
+    expect((await pg.query(`SELECT count(*)::int AS n FROM orders WHERE user_id = $1 AND status = 'OPEN'`, [uid])).rows[0].n).toBe(0);
+    expect((await pg.query(`SELECT count(*)::int AS n FROM orders WHERE user_id = $1`, [uid])).rows[0].n).toBe(2); // records kept for staff
+    const seen = await gql(`{ orders(limit:50){ id } }`, {}, tok2);
+    expect(seen.data.orders).toHaveLength(0); // the trader sees a clean history
+    expect((await pg.query(`SELECT count(*)::int AS n FROM audit_events WHERE entity_id = $1 AND action = 'user.demo_reset'`, [uid])).rows[0].n).toBe(1);
+
+    // Weekly refresh: next week every demo account is signed out and reset, once.
+    await acceptConsent(second.accessToken);
+    expect((await gql(PLACE, { i: { instrumentId: inst, side: 'BUY', type: 'MARKET', quantity: 1, idempotencyKey: randomUUID() } }, tok2)).errors).toBeUndefined();
+    const refresh = app.get(DemoRefreshService);
+    expect(await refresh.run()).toBe(0); // already fresh this week
+    const nextWeek = new Date(Date.now() + 8 * 86_400_000);
+    expect(await refresh.run(nextWeek)).toBeGreaterThanOrEqual(1);
+    expect(code(await gql(`{ me { id } }`, {}, tok2))).toBe('UNAUTHENTICATED');
+    expect((await pg.query(`SELECT count(*)::int AS n FROM positions WHERE user_id = $1 AND net_qty <> 0`, [uid])).rows[0].n).toBe(0);
+    const third = await signIn();
+    expect((await gql(SUMMARY, {}, { token: third.accessToken })).data.accountSummary.balance).toBe('500000.00');
+    // Idempotent within the week: once refreshed (here: data_since inside next week), this account is left alone.
+    await pg.query(`UPDATE users SET data_since = now() + interval '8 days' WHERE id = $1`, [uid]);
+    const resets = async () => (await pg.query(`SELECT count(*)::int AS n FROM audit_events WHERE entity_id = $1 AND action = 'user.demo_reset'`, [uid])).rows[0].n;
+    const before = await resets();
+    await refresh.run(nextWeek);
+    expect(await resets()).toBe(before);
   });
 });
 

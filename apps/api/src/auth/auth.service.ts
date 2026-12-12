@@ -2,7 +2,7 @@ import { isPlatformAdmin } from '../common/roles';
 import { Injectable } from '@nestjs/common';
 import { recordDeviceLogin } from './shared-device';
 import { JwtService } from '@nestjs/jwt';
-import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { authenticator } from 'otplib';
 import type { Actor } from '../common/context';
 import { decryptSecret, encryptSecret, numericCode, peppered, randomToken, safeEqualHex } from '../common/crypto';
@@ -11,7 +11,9 @@ import { AuditService } from '../audit/audit.service';
 import { ConfigService } from '../config-mgmt/config.service';
 import { env } from '../config/env';
 import { DbService, type Tx } from '../db/db';
-import { deviceCredentials, firebasePhoneUses, orders, otpChallenges, sessions, users, type UserRow } from '../db/schema';
+import { deviceCredentials, firebasePhoneUses, orders, otpChallenges, positions, sessions, strategies, users, type UserRow } from '../db/schema';
+import { formatMoney } from '../common/money';
+import { tradingWeekStart } from '../common/trading-week';
 import { FirebaseService } from '../firebase/firebase.service';
 import { LedgerService } from '../ledger/ledger.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -384,6 +386,10 @@ export class AuthService {
           });
         }
         await this.audit.record(tx, { actor: { userId: u.id, role: 'TRADER' }, action: 'user.demo_created', entityType: 'user', entityId: u.id, outcome: 'SUCCESS', ip: meta.ip, metadata: { phone: maskPhone(phone) } });
+      } else {
+        if (u.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED', 'This account is not active.');
+        // Every new demo sign-in starts fresh: one session of practice trading, then a clean slate.
+        await this.resetDemoTrading(tx, u, meta.ip);
       }
       if (u.status !== 'ACTIVE') throw new AppError('UNAUTHENTICATED', 'This account is not active.');
       return { user: u } as const;
@@ -391,6 +397,69 @@ export class AuthService {
       if ('error' in r) throw new AppError('UNAUTHENTICATED', r.error as string);
       return { ...(await this.admitSession(r.user, meta, { mfaVerified: false, method: 'otp' })), user: r.user };
     });
+  }
+
+  /**
+   * Demo sign-in reset: cancels waiting orders, stops running strategies, clears positions and puts the virtual
+   * balance back to the demo opening amount with a compensating ADJUSTMENT entry (posted entries are never edited).
+   * dataSince hides the previous session's orders, ledger lines and booked P&L from the trader. The watchlist is kept.
+   */
+  async resetDemoTrading(tx: Tx, u: UserRow, ip: string) {
+    const cash = await this.ledger.cashAccount(tx, u.id, 'SIMULATED');
+    await this.ledger.lock(tx, cash); // no order can fill while we reset
+    const now = new Date();
+    const cancelled = await tx.update(orders).set({ status: 'CANCELLED', rejectReason: 'Cancelled: demo account reset at sign-in', updatedAt: now })
+      .where(and(eq(orders.userId, u.id), eq(orders.status, 'OPEN'))).returning({ id: orders.id });
+    await tx.update(strategies).set({ status: 'STOPPED', stoppedAt: now, stopReason: 'Demo account reset at sign-in' })
+      .where(and(eq(strategies.userId, u.id), eq(strategies.status, 'RUNNING')));
+    const closed = await tx.update(positions).set({ netQty: 0, avgPriceMinor: 0n, realizedPnlMinor: 0n, cfDate: null, updatedAt: now })
+      .where(and(eq(positions.userId, u.id), ne(positions.netQty, 0))).returning({ id: positions.id });
+    await tx.update(positions).set({ realizedPnlMinor: 0n, updatedAt: now }).where(eq(positions.userId, u.id));
+    const opening = BigInt(await this.config.get('demo.initialBalanceMinor'));
+    const before = await this.ledger.balance(tx, cash);
+    const diff = opening - before;
+    if (diff !== 0n) {
+      const adj = await this.ledger.systemAccount(tx, 'ADJUSTMENT', 'SIMULATED');
+      await this.ledger.post(tx, {
+        idempotencyKey: `demo-reset:${u.id}:${now.getTime()}`,
+        kind: 'ADJUSTMENT',
+        mode: 'SIMULATED',
+        memo: `Demo account reset at sign-in: virtual balance back to ₹${formatMoney(opening)} (no cash value)`,
+        postings: [{ accountId: cash, amountMinor: diff }, { accountId: adj, amountMinor: -diff }],
+        refType: 'user',
+        refId: u.id,
+      });
+    }
+    await tx.update(users).set({ dataSince: sql`now()`, riskState: 'OK', updatedAt: now }).where(eq(users.id, u.id));
+    await this.audit.record(tx, { actor: { userId: u.id, role: 'TRADER' }, action: 'user.demo_reset', entityType: 'user', entityId: u.id, outcome: 'SUCCESS', ip,
+      metadata: { balanceBefore: formatMoney(before), balanceAfter: formatMoney(opening), cancelledOrders: cancelled.length, closedPositions: closed.length } });
+  }
+
+  /**
+   * Weekly demo refresh (from Saturday 00:00 IST): every active demo account not yet refreshed this week is signed
+   * out on all devices and reset to a clean slate. Idempotent: the reset moves dataSince into the current week.
+   */
+  async refreshDemoAccountsForWeek(now = new Date()): Promise<number> {
+    const weekStart = tradingWeekStart(now);
+    const due = await this.dbs.db.select({ id: users.id }).from(users)
+      .where(and(eq(users.isDemo, true), eq(users.status, 'ACTIVE'), lt(sql`coalesce(${users.dataSince}, ${users.createdAt})`, weekStart)));
+    let done = 0;
+    for (const { id } of due) {
+      const signedOut = await this.dbs.serializable(async (tx) => {
+        const [u] = await tx.select().from(users).where(eq(users.id, id)).for('update');
+        if (!u || !u.isDemo || u.status !== 'ACTIVE' || (u.dataSince ?? u.createdAt) >= weekStart) return null;
+        const live = await tx.update(sessions).set({ revokedAt: new Date(), revokedReason: 'demo_weekly_refresh' })
+          .where(and(eq(sessions.userId, u.id), isNull(sessions.revokedAt))).returning({ id: sessions.id });
+        await this.revokeTrustedDevices(tx, u.id, 'demo_weekly_refresh');
+        await this.resetDemoTrading(tx, u, 'system');
+        return live.map((s) => s.id);
+      });
+      if (signedOut) {
+        done++;
+        if (signedOut.length) await this.announceSignedOut(signedOut, 'Your demo account was refreshed for the new week. Sign in again to start fresh.');
+      }
+    }
+    return done;
   }
 
   // ---------------------------------------------------------------- OTP helpers (signup, password reset)

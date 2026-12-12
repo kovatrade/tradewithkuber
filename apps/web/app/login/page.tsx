@@ -8,7 +8,7 @@ const AUTH_FIELDS = 'accessToken sessionConflict conflictToken conflictLimit act
 interface Conflict { token: string; limit: number; sessions: { id: string; deviceName?: string; userAgent?: string; ip?: string; lastUsedAt: string }[] }
 import { homeFor, useAuth } from '@/lib/auth';
 import { Icon, Logo } from '@/components/icons';
-import { useToast } from '@/components/ui';
+import { PasswordInput, useToast } from '@/components/ui';
 import { MarketBoard } from '@/components/MarketBoard';
 import { usePhoneOtp } from '@/lib/phone-otp';
 
@@ -370,7 +370,7 @@ export default function Login() {
               <div className="field"><label htmlFor="rc">{otp.provider === 'firebase' ? 'SMS code' : 'Authenticator code'}</label><input id="rc" className="input num" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} required autoFocus /></div>
               <div className="field">
                 <label htmlFor="np">New password</label>
-                <input id="np" className="input" type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} required maxLength={128} />
+                <PasswordInput id="np" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} required maxLength={128} />
                 <span className="hint">{STRONG}</span>
               </div>
               {errNote}
@@ -400,7 +400,7 @@ export default function Login() {
               <div className="field"><label htmlFor="se">Email <span className="t3">(optional)</span></label><input id="se" className="input" type="email" autoComplete="email" value={su.email} onChange={(e) => setSu({ ...su, email: e.target.value })} maxLength={254} /></div>
               <div className="field">
                 <label htmlFor="sp">Password</label>
-                <input id="sp" className="input" type="password" autoComplete="new-password" value={su.password} onChange={(e) => setSu({ ...su, password: e.target.value })} required maxLength={128} />
+                <PasswordInput id="sp" autoComplete="new-password" value={su.password} onChange={(e) => setSu({ ...su, password: e.target.value })} required maxLength={128} />
                 <span className="hint">{STRONG}</span>
               </div>
               {devNote}

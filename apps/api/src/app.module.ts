@@ -46,6 +46,7 @@ import { AlgoResolver } from './algo/algo.resolver';
 import { AlgoRunnerService } from './algo/algo-runner.service';
 import { RiskService } from './risk/risk.service';
 import { EodCutService } from './risk/eod-cut.service';
+import { DemoRefreshService } from './auth/demo-refresh.service';
 import { RiskResolver } from './risk/risk.resolver';
 import { AlgoService } from './algo/algo.service';
 import { NotificationsService } from './notifications/notifications.service';
@@ -229,6 +230,7 @@ function formatError(f: GraphQLFormattedError, err: unknown): GraphQLFormattedEr
     AlgoRunnerService,
     RiskService,
     EodCutService,
+    DemoRefreshService,
     RiskResolver,
     AlgoResolver,
     TradingResolver,

@@ -1,5 +1,5 @@
 'use client';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { gql, setStepUpHandler } from '@/lib/api';
 import { inr, tone } from '@/lib/format';
@@ -132,7 +132,7 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
           }}>
             <div className="field">
               <label htmlFor="stepup">Your password</label>
-              <input id="stepup" className="input" type="password" autoComplete="current-password" maxLength={128} value={value} aria-invalid={!!err} onChange={(e) => setValue(e.target.value)} />
+              <PasswordInput id="stepup" autoComplete="current-password" maxLength={128} value={value} aria-invalid={!!err} onChange={(e) => setValue(e.target.value)} />
               {err && <span className="err" role="alert">{err}</span>}
             </div>
             <div className="actions" style={{ marginTop: 0 }}>
@@ -332,5 +332,19 @@ export function RowMenu({ label, items }: { label: string; items: RowMenuItem[] 
         document.body,
       )}
     </>
+  );
+}
+
+/** Password box with an eye button to show / hide what was typed. */
+export function PasswordInput({ style, ...p }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+  const [show, setShow] = useState(false);
+  return (
+    <div style={{ position: 'relative' }}>
+      <input {...p} className={p.className ?? 'input'} type={show ? 'text' : 'password'} style={{ ...style, paddingRight: 40 }} />
+      <button type="button" className="icon-btn" onClick={() => setShow((v) => !v)} aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show} title={show ? 'Hide password' : 'Show password'}
+        style={{ position: 'absolute', right: 2, top: '50%', transform: 'translateY(-50%)', width: 34, height: 34, color: show ? 'var(--brand)' : 'var(--text-3)' }}>
+        <Icon name={show ? 'eyeOff' : 'eye'} size={18} />
+      </button>
+    </div>
   );
 }

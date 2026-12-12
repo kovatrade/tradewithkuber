@@ -176,9 +176,14 @@ interface Trade {
 }
 const TRADE_FIELDS = 'id side type quantity status limitPrice triggerPrice triggeredAt fillPrice rejectReason createdAt filledAt realizedPnl brokerage heldSeconds username instrumentId instrument{ id symbol name expiry exchange }';
 const TYPE_LABEL: Record<string, string> = { MARKET: 'Market', LIMIT: 'Limit', STOP_LOSS: 'Stop-loss market (SL-M)', TAKE_PROFIT: 'Take-profit' };
-// Orders tab: only orders that are not trades. Executed trades are in the Trade tab.
-type BookTab = 'pending' | 'rejected';
-const BOOK: Record<BookTab, { label: string; s: string[] }> = { pending: { label: 'Pending', s: ['OPEN'] }, rejected: { label: 'Rejected', s: ['REJECTED', 'CANCELLED'] } };
+// Orders tab: limit / stop-loss / take-profit orders only. Normal (market) trades are in the Trade tab.
+type BookTab = 'all' | 'pending' | 'executed' | 'rejected';
+const BOOK: Record<BookTab, { label: string; s: string[] }> = {
+  all: { label: 'All', s: ['OPEN', 'FILLED', 'REJECTED', 'CANCELLED'] },
+  pending: { label: 'Pending', s: ['OPEN'] },
+  executed: { label: 'Executed', s: ['FILLED'] },
+  rejected: { label: 'Rejected', s: ['REJECTED', 'CANCELLED'] },
+};
 
 /** "2 hours 12 minutes", "45 seconds". */
 export function heldText(sec?: number) {
@@ -259,7 +264,8 @@ export function TradeList() {
   const [open, setOpen] = useState<Trade | null>(null);
   const [repeat, setRepeat] = useState<Trade | null>(null);
   const [modify, setModify] = useState<Trade | null>(null);
-  const all = (data?.orders ?? []).filter(o => o.status === 'FILLED');
+  // Trade tab: executed normal (market) trades. Limit / stop-loss orders, pending or executed, are in Orders.
+  const all = (data?.orders ?? []).filter(o => o.status === 'FILLED' && o.type === 'MARKET');
   const exchanges = useMemo(() => [...new Set(all.map((o) => o.instrument?.exchange).filter(Boolean) as string[])].sort(), [all]);
   const scripts = useMemo(() => [...new Set(all.filter((o) => !draft?.exchange || o.instrument?.exchange === draft.exchange).map((o) => shortSymbol(o.instrument?.symbol ?? '')).filter(Boolean))].sort(), [all, draft?.exchange]);
   const list = useMemo(() => all
@@ -314,14 +320,15 @@ export function TradeList() {
 }
 
 export function TradeBook({ header }: { header?: React.ReactNode }) {
-  const [tab, setTab] = useState<BookTab>('pending');
+  const [tab, setTab] = useState<BookTab>('all');
   const [q, setQ] = useState('');
   const [side, setSide] = useState<'' | Side>('');
   const { data, error, loading, refetch } = useQuery<{ orders: Trade[] }>(`query($s:[OrderStatus!]){ orders(status:$s, limit:200){ ${TRADE_FIELDS} } }`, { s: BOOK[tab].s }, tab === 'pending' ? 3000 : 8000);
   const [open, setOpen] = useState<Trade | null>(null);
   const [repeat, setRepeat] = useState<Trade | null>(null);
   const [modify, setModify] = useState<Trade | null>(null);
-  const list = useMemo(() => (data?.orders ?? []).filter((o) => (!side || o.side === side) && (!q.trim() || `${o.instrument?.symbol ?? ''} ${o.instrument?.name ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))), [data, q, side]);
+  // Limit / SL orders, plus market orders that were rejected (e.g. insufficient margin) so the reason is visible.
+  const list = useMemo(() => (data?.orders ?? []).filter((o) => (o.type !== 'MARKET' || o.status === 'REJECTED' || o.status === 'CANCELLED') && (!side || o.side === side) && (!q.trim() || `${o.instrument?.symbol ?? ''} ${o.instrument?.name ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()))), [data, q, side]);
   const top = (
     <View style={{ gap: S[3] }}>
       {header}
@@ -331,7 +338,7 @@ export function TradeBook({ header }: { header?: React.ReactNode }) {
     </View>
   );
   const empty = loading && !data ? <Skeleton /> : error && !data ? <ErrorState error={error} retry={refetch} />
-    : <Empty icon="list" title={tab === 'pending' ? 'No pending orders' : 'Nothing rejected'}>{tab === 'pending' ? 'Limit and stop-loss orders wait here until the price reaches them. Executed trades are in the Trade tab.' : 'Rejected and cancelled orders show here, with the reason.'}</Empty>;
+    : <Empty icon="list" title={{ all: 'No limit or stop-loss orders', pending: 'No pending orders', executed: 'No executed limit or stop-loss orders', rejected: 'Nothing rejected' }[tab]}>{{ all: 'Limit and stop-loss orders you place appear here. Normal trades are in the Trade tab.', pending: 'Limit and stop-loss orders wait here until the price reaches them.', executed: 'When a limit or stop-loss order fills, it appears here.', rejected: 'Rejected or cancelled orders show here with the reason, for example insufficient margin or market closed.' }[tab]}</Empty>;
   return (
     <>
       <VList data={list} keyOf={(o) => o.id} header={top} empty={empty} render={(o) => <TradeRow o={o} onPress={setOpen} />} />

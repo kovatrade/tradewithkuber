@@ -6,7 +6,7 @@ import { ROLE_LABEL } from '@/components/accounts';
 import { MyActivity } from '@/components/activity';
 import { ConsentHistory, LoginHistory } from '@/components/logins';
 import { Icon } from '@/components/icons';
-import { Confirm, Empty, ErrorState, PageHead, SectionHead, SkeletonRows, useToast } from '@/components/ui';
+import { Confirm, Empty, ErrorState, PageHead, PasswordInput, SectionHead, SkeletonRows, useToast } from '@/components/ui';
 import { gql } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { initials, when } from '@/lib/format';
@@ -56,8 +56,8 @@ export default function Security() {
             try { await gql(`mutation($c:String!,$n:String!){ changePassword(currentPassword:$c, newPassword:$n) }`, { c: cur, n: next }); setCur(''); setNext(''); setMsg({ ok: true, t: 'Password changed. Your other devices were signed out.' }); void sessions.refetch(); }
             catch (x) { setMsg({ ok: false, t: (x as Error).message }); } finally { setBusy(false); }
           }}>
-            <div className="field"><label htmlFor="cp">Current password</label><input id="cp" type="password" className="input" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></div>
-            <div className="field"><label htmlFor="np">New password</label><input id="np" type="password" className="input" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} aria-describedby="np-h" />
+            <div className="field"><label htmlFor="cp">Current password</label><PasswordInput id="cp" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} /></div>
+            <div className="field"><label htmlFor="np">New password</label><PasswordInput id="np" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} aria-describedby="np-h" />
               <span id="np-h" className={next && !strong ? 'err' : 'hint'}>{next && strong ? '✓ Strong enough' : 'At least 10 characters, using three of: lowercase, uppercase, digits, symbols'}</span></div>
             {msg && <div className={`notice ${msg.ok ? 'ok' : 'err'}`} role="status"><Icon name={msg.ok ? 'check' : 'alert'} size={18} />{msg.t}</div>}
             <div><button className="btn btn-primary" disabled={busy || !cur || !strong}>{busy ? 'Saving…' : 'Change password'}</button></div>

@@ -291,12 +291,20 @@ export function Button({ title, onPress, kind = 'secondary', disabled, busy, siz
 export function Field({ label, error, hint, prefix, ...p }: TextInputProps & { label: string; error?: string | null; hint?: string; prefix?: string }) {
   const t = useTheme();
   const [focus, setFocus] = useState(false);
+  // Password fields get an eye button to show / hide what was typed.
+  const isPassword = !!p.secureTextEntry;
+  const [reveal, setReveal] = useState(false);
   return (
     <View style={{ gap: 6 }}>
       <T v="sm" c="text2" w="500">{label}</T>
       <View style={{ flexDirection: 'row', alignItems: 'center', height: p.multiline ? Math.max(100, (p.numberOfLines ?? 4) * 24) : CTL.h + 4, borderWidth: 1, borderRadius: R.md, borderColor: error ? t.neg : focus ? t.brand : t.line2, backgroundColor: p.editable === false ? t.bg2 : t.bg, paddingHorizontal: S[3], gap: S[2] }}>
         {prefix && <T c="text2">{prefix}</T>}
-        <TextInput accessibilityLabel={label} placeholderTextColor={t.text3} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} style={{ flex: 1, fontSize: FS.lg, color: t.text, height: '100%', textAlignVertical: p.multiline ? 'top' : 'center', paddingVertical: p.multiline ? 12 : undefined }} {...p} />
+        <TextInput accessibilityLabel={label} placeholderTextColor={t.text3} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} style={{ flex: 1, fontSize: FS.lg, color: t.text, height: '100%', textAlignVertical: p.multiline ? 'top' : 'center', paddingVertical: p.multiline ? 12 : undefined }} {...p} secureTextEntry={isPassword && !reveal} autoCapitalize={isPassword ? 'none' : p.autoCapitalize} autoCorrect={isPassword ? false : p.autoCorrect} />
+        {isPassword && (
+          <Pressable onPress={() => setReveal((v) => !v)} accessibilityRole="button" accessibilityLabel={reveal ? 'Hide password' : 'Show password'} accessibilityState={{ selected: reveal }} hitSlop={10} style={{ padding: 4 }}>
+            <Icon name={reveal ? 'eyeOff' : 'eye'} size={20} color={reveal ? t.brand : t.text3} />
+          </Pressable>
+        )}
       </View>
       {error ? <T v="sm" c="neg" accessibilityRole="alert">{error}</T> : hint ? <T v="xs">{hint}</T> : null}
     </View>
